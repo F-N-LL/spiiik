@@ -1,35 +1,89 @@
 # spiiik
 
-Mini reproductor oscuro y minimalista: pegas una URL de YouTube o Spotify y suena por la salida que elijas (p. ej. el altavoz BT), mientras el resto del sistema sigue por los altavoces normales.
+**English** · [Español](README.es.md)
 
-## Requisitos (Fedora)
+A tiny, dark mini-player for Linux. Paste a YouTube or Spotify link and it plays through the audio output you choose — say, a Bluetooth speaker — while the rest of your system keeps using your normal speakers.
+
+No browser tab, no Spotify account. Under the hood it's [mpv](https://mpv.io) and [yt-dlp](https://github.com/yt-dlp/yt-dlp) with a small [egui](https://github.com/emilk/egui) window on top.
+
+> The interface is in Spanish.
+
+## Features
+
+- **Per-app audio output.** Pick the output inside spiiik; only spiiik's sound goes there. The choice is remembered.
+- **YouTube and Spotify.** Videos and playlists from YouTube (and any site yt-dlp supports). Spotify tracks, albums and playlists work without an account: spiiik reads the title, artist and cover from Spotify's public page and plays each song from YouTube.
+- **Compact window.** Opens at 380×202 with cover, title, controls, progress and volume. A drawer below expands it to show **Recent**, **Favourites** and **Queue**.
+- **History and favourites.** Every link you paste is saved with its tracks, so replaying it is instant. Heart anything to keep it in Favourites.
+- **Minimize to the background.** The music keeps playing with the window closed; reopen spiiik (or click the Waybar button) and the queue comes back where it was.
+- **Remembers where you left off.** Pausing or closing saves the song's position; play it again later and it continues from there. Skipping doesn't save anything, and songs that finish start from the beginning next time.
+- **Hover the progress bar** to see the time you'd jump to.
+- **Waybar module.** A play/pause button with the song title as tooltip, hidden when nothing is loaded.
+- Full Unicode titles (Japanese, Korean, emoji…) using your system fonts.
+
+## Requirements
+
+- Linux (Wayland or X11). Developed and tested on Fedora with the [niri](https://github.com/YaLTeR/niri) compositor.
+- Rust toolchain (`cargo`) and a C compiler/linker.
+- `mpv` built with Lua support (the standard packages are).
+- `yt-dlp`. Keep it up to date: YouTube changes often.
+- `fontconfig` (`fc-list`). Optional fonts: Adwaita Sans (main font) and Noto Sans Symbols / Noto Emoji / Noto Sans CJK for symbols, emoji and CJK titles.
+
+Fedora:
 
 ```bash
 sudo dnf install cargo gcc mpv yt-dlp
 ```
 
-## Compilar e instalar
+## Build and install
 
 ```bash
-cargo build --release && install -Dm755 target/release/spiiik ~/.local/bin/spiiik
+git clone https://github.com/F-N-LL/spiiik.git
+cd spiiik
+cargo build --release
+install -Dm755 target/release/spiiik ~/.local/bin/spiiik
 ```
 
-## Uso
+Optionally add a launcher entry at `~/.local/share/applications/spiiik.desktop`:
 
-- Pega la URL y pulsa Enter (reproduce ya) o **+** (añade a la cola).
-- **Salida** (abajo a la izquierda): elige el altavoz BT. Se recuerda en `~/.config/spiiik/device`.
-- **♡**: marca como favorita la URL que está sonando.
-- **⌄**: despliega *Recientes*, *Favoritos* y *Cola*. Clic en una entrada para reproducirla; clic derecho para quitarla del historial.
-- Pasa el ratón por la barra de progreso para ver a qué minuto saltarías.
-- Recuerda por dónde ibas en cada canción: se guarda **solo al pausar o al cerrar** spiiik (saltar de canción no guarda nada). Al volver a ponerla sigue desde ahí; si la canción termina, la próxima vez empieza desde el principio. Las posiciones están en `~/.local/state/spiiik/watch_later/`.
-- Arrastra desde cualquier hueco para mover la ventana.
-- **—** o **Esc**: minimiza. La ventana se cierra pero la música sigue; vuelve desde Waybar o abriendo spiiik otra vez (recupera la cola).
-- Cerrar la ventana con Mod+Q para la música del todo.
-- Desde terminal: `spiiik [--expanded] [URL]`.
+```ini
+[Desktop Entry]
+Type=Application
+Name=spiiik
+Exec=spiiik
+Icon=audio-speakers
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+StartupWMClass=spiiik
+```
+
+## Usage
+
+| Action | How |
+|---|---|
+| Play a link now | Paste it and press **Enter** |
+| Add to the queue | **+** inside the URL field |
+| Choose the audio output | Output name, bottom left |
+| Favourite what's playing | **♡** |
+| Recent / Favourites / Queue | **⌄**, bottom right. Click an entry to play it, right-click to remove it from history |
+| Jump to a time | Click or drag the progress bar |
+| Minimize (keeps playing) | **—** or **Esc** |
+| Quit (stops the music) | Close the window (e.g. Mod+Q) |
+| Move the window | Drag any empty area |
+
+There is a single window: launching spiiik again brings the existing one to the front (on niri) instead of opening a second one.
+
+### Command line
+
+```text
+spiiik [--expanded] [URL]   open the window (optionally expanded / playing URL)
+spiiik --toggle             show the window, or hide it if it's open (music keeps playing)
+spiiik --pause              play/pause
+spiiik --next | --prev      next / previous track
+spiiik --quit               save the position and stop everything
+spiiik --waybar             Waybar module (JSON lines)
+```
 
 ## Waybar
-
-`spiiik --waybar` es un módulo custom: un botón play/pausa (oculto si no hay nada cargado) con el título de la canción al pasar el ratón.
 
 ```jsonc
 "custom/spiiik": {
@@ -37,29 +91,24 @@ cargo build --release && install -Dm755 target/release/spiiik ~/.local/bin/spiii
     "return-type": "json",
     "escape": false,
     "tooltip": true,
-    "on-click": "$HOME/.local/bin/spiiik --pause",         // play/pausa
-    "on-click-right": "$HOME/.local/bin/spiiik --toggle",  // mostrar u ocultar la ventana
-    "on-click-middle": "$HOME/.local/bin/spiiik --quit"    // cerrar todo
+    "on-click": "$HOME/.local/bin/spiiik --pause",         // play/pause
+    "on-click-right": "$HOME/.local/bin/spiiik --toggle",  // show/hide the window
+    "on-click-middle": "$HOME/.local/bin/spiiik --quit"    // quit
 }
 ```
 
-Estilo: `#custom-spiiik { font-family: "Font Awesome 6 Free"; font-weight: 900; }`.
+Add `"custom/spiiik"` to one of your `modules-*` lists. The icons come from Font Awesome 6 Free:
 
-Otros comandos: `spiiik --next`, `spiiik --prev`.
+```css
+#custom-spiiik { font-family: "Font Awesome 6 Free"; font-weight: 900; font-size: 12px; }
+#custom-spiiik.paused { opacity: 0.6; }
+```
 
-La sesión en curso (socket de mpv, cola, pid de la ventana) vive en `$XDG_RUNTIME_DIR/spiiik/`.
+The module outputs nothing (and Waybar hides it) while nothing is loaded. It listens to mpv's events, so there's no polling.
 
-Historial y favoritos: `~/.config/spiiik/library.json` (una entrada por URL pegada, con sus pistas, así que volver a reproducirla es instantáneo).
+## niri
 
-## Fuentes
-
-- YouTube: vídeos y playlists (y cualquier web que soporte yt-dlp).
-- Spotify: canciones, álbumes y playlists. Lee título, artista y portada de la página pública de Spotify y busca cada canción en YouTube (sin cuenta). A veces puede elegir otra versión.
-- Si YouTube deja de funcionar: `sudo dnf upgrade yt-dlp`.
-
-## Niri
-
-Regla en `~/.config/niri/config.kdl` para que abra flotante arriba a la derecha:
+To open spiiik as a small floating window in the top-right corner that grows downwards when you open the drawer:
 
 ```kdl
 window-rule {
@@ -70,3 +119,20 @@ window-rule {
     clip-to-geometry true
 }
 ```
+
+The window has no title bar; on other compositors, floating it is up to your window rules.
+
+## How it works
+
+- The window is a client of an **mpv** process that it starts with `--idle` and talks to over mpv's JSON IPC socket. mpv runs in its own process group, which is why it keeps playing after the window closes; the next window reconnects to the same socket.
+- Links are resolved with **yt-dlp** (`-J --flat-playlist`). For **Spotify**, spiiik reads the metadata embedded in Spotify's public embed page and queues `ytdl://ytsearch1:<artist> - <title>` for each track, so occasionally it may pick a different version of a song.
+- Positions use mpv's *watch later* (position only) driven by a small Lua script (`src/resume.lua`).
+
+Files:
+
+| Path | Contents |
+|---|---|
+| `~/.config/spiiik/library.json` | History and favourites |
+| `~/.config/spiiik/device` | Chosen audio output |
+| `~/.local/state/spiiik/watch_later/` | Saved positions |
+| `$XDG_RUNTIME_DIR/spiiik/` | Current session: mpv socket, queue, window pid |
