@@ -245,6 +245,16 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32) -> Response {
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// Como `icon_button`, pero apagado (tenue y sin clic) si `enabled` es falso.
+pub fn icon_button_if(ui: &mut Ui, icon: Icon, size: f32, enabled: bool) -> Response {
+    if enabled {
+        return icon_button(ui, icon, size);
+    }
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    paint_icon(ui.painter(), rect.shrink(size * 0.28), icon, FAINT);
+    resp
+}
+
 /// Botón de icono en una posición fija (encima de otro widget).
 pub fn icon_at(ui: &mut Ui, rect: Rect, id: egui::Id, icon: Icon) -> Response {
     let resp = ui.interact(rect, id, Sense::click());
@@ -268,9 +278,10 @@ pub fn play_button(ui: &mut Ui, show_play: bool, size: f32) -> Response {
 
 // ---------------------------------------------------------------- barra
 
-/// Barra fina (progreso / volumen). Devuelve la fracción bajo el puntero
-/// mientras se pulsa o arrastra.
-pub fn bar(ui: &mut Ui, frac: f32, width: f32) -> (Response, Option<f32>) {
+/// Barra fina (progreso / volumen). `marks` son cortes (fracciones 0–1, p. ej.
+/// el inicio de cada capítulo). Devuelve la fracción bajo el puntero mientras
+/// se pulsa o arrastra.
+pub fn bar(ui: &mut Ui, frac: f32, width: f32, marks: &[f32]) -> (Response, Option<f32>) {
     let (rect, resp) = ui.allocate_exact_size(vec2(width.max(20.0), 16.0), Sense::click_and_drag());
     let pointer = resp
         .interact_pointer_pos()
@@ -289,10 +300,35 @@ pub fn bar(ui: &mut Ui, frac: f32, width: f32) -> (Response, Option<f32>) {
     }
     let fill = Rect::from_min_max(track.min, pos2(rect.left() + rect.width() * f, track.max.y));
     p.rect_filled(fill, th / 2.0, if active { TEXT } else { Color32::from_gray(200) });
+    // Cortes de 2 px del color de fondo, como los capítulos de YouTube.
+    for m in marks.iter().filter(|m| **m > 0.005 && **m < 0.995) {
+        let x = rect.left() + rect.width() * m;
+        p.rect_filled(Rect::from_min_max(pos2(x - 1.0, track.top() - 0.5), pos2(x + 1.0, track.bottom() + 0.5)), 0.0, BG);
+    }
     if active {
         p.circle_filled(pos2(fill.right(), y), 5.5, TEXT);
     }
     (resp.on_hover_cursor(CursorIcon::PointingHand), pointer)
+}
+
+/// Tapa la franja derecha de `rect` (`solid` px) con el color del campo de
+/// texto, precedida de un fundido de `fade` px, para cortar el texto que se
+/// mete debajo de un botón. `radius` redondea las esquinas derechas.
+pub fn fade_right(ui: &Ui, rect: Rect, solid: f32, fade: f32, radius: f32) {
+    let p = ui.painter();
+    let x1 = rect.right() - solid;
+    let x0 = x1 - fade;
+    let mut mesh = Mesh::default();
+    let clear = Color32::TRANSPARENT;
+    mesh.colored_vertex(pos2(x0, rect.top()), clear);
+    mesh.colored_vertex(pos2(x1, rect.top()), SURFACE);
+    mesh.colored_vertex(pos2(x1, rect.bottom()), SURFACE);
+    mesh.colored_vertex(pos2(x0, rect.bottom()), clear);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    p.add(Shape::mesh(mesh));
+    let rounding = egui::Rounding { nw: 0.0, sw: 0.0, ne: radius, se: radius };
+    p.rect_filled(Rect::from_min_max(pos2(x1, rect.top()), rect.max), rounding, SURFACE);
 }
 
 /// Burbuja pequeña con texto (p. ej. "12:18") encima de `anchor`, en la capa

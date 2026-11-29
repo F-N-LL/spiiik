@@ -27,6 +27,27 @@ pub struct State {
     pub device: String,
     pub devices: Vec<Device>,
     pub error: Option<String>,
+    /// Canciones en la cola de mpv.
+    pub count: i64,
+    /// Capítulo actual (-1 si no hay o aún no ha empezado el primero).
+    pub chapter: i64,
+    /// Capítulos del archivo actual: (inicio en segundos, título).
+    pub chapters: Vec<(f64, String)>,
+}
+
+impl State {
+    /// Hay algo a lo que saltar con "siguiente" (ver spiiik.lua).
+    pub fn has_next(&self) -> bool {
+        let next_chapter = !self.chapters.is_empty() && self.chapter < self.chapters.len() as i64 - 1;
+        let next_track = self.pos >= 0 && self.pos + 1 < self.count;
+        next_chapter || next_track
+    }
+
+    /// Título del capítulo en el segundo `t`, con su número: (índice, título).
+    pub fn chapter_at(&self, t: f64) -> Option<(usize, &str)> {
+        let i = self.chapters.iter().rposition(|(start, _)| *start <= t)?;
+        Some((i, self.chapters[i].1.as_str()))
+    }
 }
 
 /// Carpeta de la sesión actual (`$XDG_RUNTIME_DIR/spiiik`): socket de mpv,
@@ -91,7 +112,7 @@ impl Player {
         };
         let reader = stream.try_clone().map_err(|e| e.to_string())?;
 
-        let state = Arc::new(Mutex::new(State { pos: -1, volume: 100.0, ..Default::default() }));
+        let state = Arc::new(Mutex::new(State { pos: -1, chapter: -1, volume: 100.0, ..Default::default() }));
         let st = state.clone();
         thread::spawn(move || {
             for line in BufReader::new(reader).lines() {
@@ -103,7 +124,18 @@ impl Player {
         });
 
         let player = Player { child, sock: Mutex::new(stream), path, keep: false, state };
-        let props = ["playlist-pos", "pause", "time-pos", "duration", "volume", "audio-device", "audio-device-list"];
+        let props = [
+            "playlist-pos",
+            "pause",
+            "time-pos",
+            "duration",
+            "volume",
+            "audio-device",
+            "audio-device-list",
+            "playlist-count",
+            "chapter",
+            "chapter-list",
+        ];
         for (i, p) in props.iter().enumerate() {
             player.send(json!(["observe_property", i + 1, p]));
         }
@@ -147,9 +179,9 @@ fn spawn_mpv(path: &PathBuf, device: &str) -> Result<(Child, UnixStream), String
     if !device.is_empty() {
         cmd.arg(format!("--audio-device={device}"));
     }
-    // Recordar por dónde ibas en cada canción (ver resume.lua).
-    let script = runtime_dir().join("resume.lua");
-    let _ = std::fs::write(&script, include_str!("resume.lua"));
+    // Script propio: recordar posiciones y anterior/siguiente por capítulos (ver spiiik.lua).
+    let script = runtime_dir().join("spiiik.lua");
+    let _ = std::fs::write(&script, include_str!("spiiik.lua"));
     cmd.args(["--resume-playback=yes", "--watch-later-options=start"])
         .arg(format!("--watch-later-dir={}", watch_later_dir().display()))
         .arg(format!("--script={}", script.display()));
@@ -176,6 +208,18 @@ fn handle_event(v: &Value, s: &mut State) {
                 "pause" => s.paused = d.as_bool().unwrap_or(false),
                 "time-pos" => s.time = d.as_f64().unwrap_or(0.0),
                 "duration" => s.duration = d.as_f64().unwrap_or(0.0),
+                "playlist-count" => s.count = d.as_i64().unwrap_or(0),
+                "chapter" => s.chapter = d.as_i64().unwrap_or(-1),
+                "chapter-list" => {
+                    s.chapters = d
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .map(|c| (c["time"].as_f64().unwrap_or(0.0), c["title"].as_str().unwrap_or("").to_string()))
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                }
                 "volume" => s.volume = d.as_f64().unwrap_or(100.0),
                 "audio-device" => s.device = d.as_str().unwrap_or("").to_string(),
                 "audio-device-list" => {
@@ -210,7 +254,7 @@ impl Drop for Player {
         if self.keep {
             return;
         }
-        // Cerrar guarda la posición (resume.lua); el script corre en su propio
+        // Cerrar guarda la posición (spiiik.lua); el script corre en su propio
         // hilo dentro de mpv, así que le damos un momento antes de salir.
         self.send(json!(["script-message", "spiiik-save"]));
         thread::sleep(Duration::from_millis(150));

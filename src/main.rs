@@ -67,8 +67,8 @@ fn main() -> eframe::Result<()> {
     }
     for (flag, cmd) in [
         ("--pause", json!(["cycle", "pause"])),
-        ("--next", json!(["playlist-next"])),
-        ("--prev", json!(["playlist-prev"])),
+        ("--next", json!(["script-message", "spiiik-next"])),
+        ("--prev", json!(["script-message", "spiiik-prev"])),
     ] {
         if has(flag) {
             player::send_once(cmd);
@@ -329,7 +329,17 @@ impl eframe::App for App {
                 if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     go = Some(false);
                 }
-                let plus = Rect::from_center_size(pos2(r.rect.right() - 18.0, r.rect.center().y), Vec2::splat(26.0));
+                // egui 0.29 devuelve el rect interior (sin margen); el "+" va en el
+                // hueco del margen derecho, fuera de la zona del texto.
+                let outer = Rect::from_min_max(
+                    r.rect.min - vec2(margin.left, margin.top),
+                    r.rect.max + vec2(margin.right, margin.bottom),
+                );
+                // Sin foco, una URL larga se funde antes del "+" en vez de cortarse en seco.
+                if !r.has_focus() {
+                    ui::fade_right(ui, outer.shrink(1.0), margin.right - 1.0, 16.0, 9.0);
+                }
+                let plus = Rect::from_center_size(pos2(outer.right() - 18.0, outer.center().y), Vec2::splat(26.0));
                 if ui::icon_at(ui, plus, ui.id().with("plus"), Icon::Plus).on_hover_text("Añadir a la cola").clicked() {
                     go = Some(true);
                 }
@@ -367,22 +377,30 @@ impl eframe::App for App {
                         if self.loading {
                             ui.add(egui::Spinner::new().size(11.0).color(MUTED));
                         }
-                        match &status {
-                            Some((m, err)) => ui.add(ui::text(m, 12.0, if *err { ERROR } else { MUTED })),
-                            None => ui.add(ui::text(current.as_ref().map_or("", |t| &t.artist), 12.0, MUTED)),
+                        // Con capítulos (mixes) se ve en cuál estás; si no, el artista.
+                        let chapter = st
+                            .chapter_at(st.time)
+                            .map(|(i, name)| format!("{name} · {}/{}", i + 1, st.chapters.len()));
+                        match (&status, chapter) {
+                            (Some((m, err)), _) => ui.add(ui::text(m, 12.0, if *err { ERROR } else { MUTED })),
+                            (None, Some(ch)) => ui.add(ui::text(&ch, 12.0, MUTED)),
+                            (None, None) => ui.add(ui::text(current.as_ref().map_or("", |t| &t.artist), 12.0, MUTED)),
                         };
                     });
                 });
 
                 ui.spacing_mut().item_spacing.x = 4.0;
-                if ui::icon_button(ui, Icon::Prev, 30.0).clicked() {
-                    player.send(json!(["playlist-prev"]));
+                // Anterior/siguiente: por capítulos si los hay, si no por canciones (spiiik.lua).
+                let prev_hint = if st.chapters.is_empty() { "Anterior" } else { "Capítulo anterior" };
+                if ui::icon_button_if(ui, Icon::Prev, 30.0, st.pos >= 0).on_hover_text(prev_hint).clicked() {
+                    player.send(json!(["script-message", "spiiik-prev"]));
                 }
                 if ui::play_button(ui, st.paused || st.pos < 0, 38.0).clicked() {
                     player.send(json!(["cycle", "pause"]));
                 }
-                if ui::icon_button(ui, Icon::Next, 30.0).clicked() {
-                    player.send(json!(["playlist-next"]));
+                let next_hint = if st.chapters.is_empty() { "Siguiente" } else { "Capítulo siguiente" };
+                if ui::icon_button_if(ui, Icon::Next, 30.0, st.has_next()).on_hover_text(next_hint).clicked() {
+                    player.send(json!(["script-message", "spiiik-next"]));
                 }
             });
 
@@ -395,14 +413,24 @@ impl eframe::App for App {
                 ui.add_sized([34.0, 16.0], ui::text(&fmt_time(t), 11.0, MUTED));
                 let w = ui.available_width() - 40.0;
                 let frac = if dur > 0.0 { (t / dur) as f32 } else { 0.0 };
-                let (r, p) = ui::bar(ui, frac, w);
+                // Los capítulos se marcan como cortes en la barra.
+                let marks: Vec<f32> = if dur > 0.0 {
+                    st.chapters.iter().map(|(start, _)| (start / dur) as f32).collect()
+                } else {
+                    Vec::new()
+                };
+                let (r, p) = ui::bar(ui, frac, w, &marks);
                 if dur > 0.0 {
-                    // Burbuja con el minuto bajo el ratón (o el que arrastras).
+                    // Burbuja con el minuto bajo el ratón (o el que arrastras) y su capítulo.
                     let x = if r.dragged() { p.map(|f| r.rect.left() + r.rect.width() * f) } else { r.hover_pos().map(|h| h.x) };
                     if let Some(x) = x {
                         let x = x.clamp(r.rect.left(), r.rect.right());
-                        let at = (x - r.rect.left()) / r.rect.width();
-                        ui::bubble(ui, pos2(x, r.rect.top()), &fmt_time(at as f64 * dur));
+                        let at = (x - r.rect.left()) as f64 / r.rect.width() as f64 * dur;
+                        let label = match st.chapter_at(at) {
+                            Some((_, name)) if !name.is_empty() => format!("{} · {name}", fmt_time(at)),
+                            _ => fmt_time(at),
+                        };
+                        ui::bubble(ui, pos2(x, r.rect.top()), &label);
                     }
                     if let (true, Some(p)) = (r.dragged(), p) {
                         self.seek = Some(p as f64 * dur);
@@ -459,7 +487,7 @@ impl eframe::App for App {
                         toggle = true;
                     }
                     ui.add_space(4.0);
-                    let (r, p) = ui::bar(ui, (st.volume / 100.0) as f32, 64.0);
+                    let (r, p) = ui::bar(ui, (st.volume / 100.0) as f32, 64.0, &[]);
                     if r.dragged() || r.clicked() {
                         if let Some(p) = p {
                             player.set("volume", json!((p * 100.0).round()));

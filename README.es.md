@@ -22,7 +22,8 @@ cargo build --release && install -Dm755 target/release/spiiik ~/.local/bin/spiii
 - **Salida** (abajo a la izquierda): elige el altavoz BT. Se recuerda en `~/.config/spiiik/device`.
 - **♡**: marca como favorita la URL que está sonando.
 - **⌄**: despliega *Recientes*, *Favoritos* y *Cola*. Clic en una entrada para reproducirla; clic derecho para quitarla del historial.
-- Pasa el ratón por la barra de progreso para ver a qué minuto saltarías.
+- Pasa el ratón por la barra de progreso para ver a qué minuto (y capítulo) saltarías.
+- **⏮ ⏭**: si el vídeo tiene capítulos (mixes, álbumes enteros) saltan entre capítulos; si no, entre canciones. ⏮ con más de 3 s reproducidos vuelve al principio del capítulo o canción; ⏭ se apaga si no hay nada después. El capítulo actual se ve bajo el título y como cortes en la barra.
 - Recuerda por dónde ibas en cada canción: se guarda **solo al pausar o al cerrar** spiiik (saltar de canción no guarda nada). Al volver a ponerla sigue desde ahí; si la canción termina, la próxima vez empieza desde el principio. Las posiciones están en `~/.local/state/spiiik/watch_later/`.
 - Arrastra desde cualquier hueco para mover la ventana.
 - **—** o **Esc**: minimiza. La ventana se cierra pero la música sigue; vuelve desde Waybar o abriendo spiiik otra vez (recupera la cola).
@@ -47,7 +48,7 @@ cargo build --release && install -Dm755 target/release/spiiik ~/.local/bin/spiii
 
 Estilo: `#custom-spiiik { font-family: "Font Awesome 6 Free"; font-weight: 900; }`.
 
-Otros comandos: `spiiik --next`, `spiiik --prev`.
+Otros comandos: `spiiik --next`, `spiiik --prev` (capítulo o canción, igual que los botones).
 
 La sesión en curso (socket de mpv, cola, pid de la ventana) vive en `$XDG_RUNTIME_DIR/spiiik/`.
 

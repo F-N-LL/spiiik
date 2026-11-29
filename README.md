@@ -16,7 +16,8 @@ No browser tab, no Spotify account. Under the hood it's [mpv](https://mpv.io) an
 - **History and favourites.** Every link you paste is saved with its tracks, so replaying it is instant. Heart anything to keep it in Favourites.
 - **Minimize to the background.** The music keeps playing with the window closed; reopen spiiik (or click the Waybar button) and the queue comes back where it was.
 - **Remembers where you left off.** Pausing or closing saves the song's position; play it again later and it continues from there. Skipping doesn't save anything, and songs that finish start from the beginning next time.
-- **Hover the progress bar** to see the time you'd jump to.
+- **Hover the progress bar** to see the time you'd jump to (and its chapter).
+- **Chapters.** Long videos with chapters (mixes, full albums) show the current chapter under the title and as cuts on the bar; previous/next jump between chapters.
 - **Waybar module.** A play/pause button with the song title as tooltip, hidden when nothing is loaded.
 - Full Unicode titles (Japanese, Korean, emoji…) using your system fonts.
 
@@ -65,6 +66,7 @@ StartupWMClass=spiiik
 | Choose the audio output | Output name, bottom left |
 | Favourite what's playing | **♡** |
 | Recent / Favourites / Queue | **⌄**, bottom right. Click an entry to play it, right-click to remove it from history |
+| Previous / next | **⏮ ⏭**: by chapter if the video has chapters, otherwise by song. ⏮ after 3 s restarts the chapter or song; ⏭ is dimmed when there's nothing after |
 | Jump to a time | Click or drag the progress bar |
 | Minimize (keeps playing) | **—** or **Esc** |
 | Quit (stops the music) | Close the window (e.g. Mod+Q) |
@@ -78,7 +80,7 @@ There is a single window: launching spiiik again brings the existing one to the 
 spiiik [--expanded] [URL]   open the window (optionally expanded / playing URL)
 spiiik --toggle             show the window, or hide it if it's open (music keeps playing)
 spiiik --pause              play/pause
-spiiik --next | --prev      next / previous track
+spiiik --next | --prev      next / previous (chapter or track)
 spiiik --quit               save the position and stop everything
 spiiik --waybar             Waybar module (JSON lines)
 ```
@@ -126,7 +128,7 @@ The window has no title bar; on other compositors, floating it is up to your win
 
 - The window is a client of an **mpv** process that it starts with `--idle` and talks to over mpv's JSON IPC socket. mpv runs in its own process group, which is why it keeps playing after the window closes; the next window reconnects to the same socket.
 - Links are resolved with **yt-dlp** (`-J --flat-playlist`). For **Spotify**, spiiik reads the metadata embedded in Spotify's public embed page and queues `ytdl://ytsearch1:<artist> - <title>` for each track, so occasionally it may pick a different version of a song.
-- Positions use mpv's *watch later* (position only) driven by a small Lua script (`src/resume.lua`).
+- Positions use mpv's *watch later* (position only) driven by a small Lua script (`src/spiiik.lua`).
 
 Files:
 
