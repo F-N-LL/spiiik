@@ -1,0 +1,597 @@
+mod library;
+mod player;
+mod sources;
+mod thumbs;
+mod ui;
+mod waybar;
+
+use eframe::egui::{self, pos2, vec2, Align, Layout, Rect, RichText, Sense, Vec2, ViewportCommand};
+use library::{Entry, Library, Session};
+use player::{Device, Player, State};
+use serde_json::json;
+use sources::Track;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::thread;
+use std::time::{Duration, Instant};
+use thumbs::Thumbs;
+use ui::{Icon, ERROR, MUTED, TEXT};
+
+const WIDTH: f32 = 380.0;
+const COMPACT_H: f32 = 202.0;
+const EXPANDED_H: f32 = 580.0;
+
+/// (añadir a la cola, url, resultado)
+type Resolved = (bool, String, Result<(String, Vec<Track>), String>);
+
+fn gui_pid_file() -> PathBuf {
+    player::runtime_dir().join("gui.pid")
+}
+
+/// Pid de la ventana de spiiik, si está abierta.
+fn running_gui() -> Option<u32> {
+    let pid: u32 = std::fs::read_to_string(gui_pid_file()).ok()?.trim().parse().ok()?;
+    if pid == std::process::id() {
+        return None;
+    }
+    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let cmdline = String::from_utf8_lossy(&cmdline);
+    (cmdline.contains("spiiik") && !cmdline.contains("--waybar")).then_some(pid)
+}
+
+/// Cierra la ventana; mpv sigue sonando (tiene su propio grupo de procesos)
+/// y la cola ya está guardada en la sesión.
+fn close_gui(pid: u32) {
+    let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
+    let _ = std::fs::remove_file(gui_pid_file());
+}
+
+/// Trae la ventana abierta al frente (Niri).
+fn focus_gui(pid: u32) {
+    let Ok(out) = Command::new("niri").args(["msg", "-j", "windows"]).output() else { return };
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else { return };
+    let id = v.as_array().into_iter().flatten().find(|w| w["pid"] == pid).and_then(|w| w["id"].as_u64());
+    if let Some(id) = id {
+        let _ = Command::new("niri").args(["msg", "action", "focus-window", "--id", &id.to_string()]).status();
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let has = |flag: &str| args.iter().any(|a| a == flag);
+
+    // Comandos para Waybar / terminal.
+    if has("--waybar") {
+        waybar::run();
+    }
+    for (flag, cmd) in [
+        ("--pause", json!(["cycle", "pause"])),
+        ("--next", json!(["playlist-next"])),
+        ("--prev", json!(["playlist-prev"])),
+    ] {
+        if has(flag) {
+            player::send_once(cmd);
+            return Ok(());
+        }
+    }
+    if has("--quit") {
+        if let Some(pid) = running_gui() {
+            close_gui(pid);
+        }
+        player::quit_saving();
+        Session::clear();
+        return Ok(());
+    }
+    // Una sola ventana: `--toggle` la oculta si está abierta; si no, la trae al frente.
+    if let Some(pid) = running_gui() {
+        if has("--toggle") {
+            close_gui(pid);
+        } else {
+            focus_gui(pid);
+        }
+        return Ok(());
+    }
+
+    let expanded = has("--expanded");
+    let url = args.iter().find(|a| !a.starts_with("--")).cloned();
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("spiiik")
+            .with_app_id("spiiik")
+            .with_decorations(false)
+            .with_inner_size([WIDTH, if expanded { EXPANDED_H } else { COMPACT_H }])
+            .with_min_inner_size([300.0, COMPACT_H]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "spiiik",
+        options,
+        Box::new(move |cc| Ok(Box::new(App::new(cc, expanded, url)))),
+    )
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    Recent,
+    Favs,
+    Queue,
+}
+
+struct App {
+    player: Result<Player, String>,
+    thumbs: Thumbs,
+    library: Library,
+    url: String,
+    tracks: Vec<Track>,
+    current_url: Option<String>,
+    loading: bool,
+    status: Option<(String, bool, Instant)>,
+    seek: Option<f64>,
+    expanded: bool,
+    tab: Tab,
+    tx: Sender<Resolved>,
+    rx: Receiver<Resolved>,
+}
+
+fn device_file() -> std::path::PathBuf {
+    library::config_dir().join("device")
+}
+
+fn device_name(d: &Device) -> String {
+    if d.name == "auto" || d.name == "pipewire" {
+        "Predeterminada".into()
+    } else if d.name.contains("bluez") {
+        format!("BT · {}", d.desc)
+    } else {
+        d.desc.clone()
+    }
+}
+
+fn fmt_time(secs: f64) -> String {
+    let s = secs.max(0.0) as u64;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+/// Carga pistas en mpv: reemplazando la cola o añadiéndolas al final.
+fn load(player: &Player, tracks: &[Track], append: bool) {
+    if !append {
+        player.send(json!(["playlist-clear"]));
+    }
+    for (i, t) in tracks.iter().enumerate() {
+        let mode = if append { "append-play" } else if i == 0 { "replace" } else { "append" };
+        player.send(json!(["loadfile", t.target, mode]));
+    }
+    if !append {
+        player.set("pause", json!(false));
+    }
+}
+
+impl App {
+    fn new(cc: &eframe::CreationContext, expanded: bool, url: Option<String>) -> Self {
+        ui::setup_fonts(&cc.egui_ctx);
+        ui::setup_style(&cc.egui_ctx);
+        let saved = std::fs::read_to_string(device_file()).unwrap_or_default();
+        let (tx, rx) = channel();
+        // Si mpv ya sonaba (ventana minimizada), recuperamos su cola.
+        let (player, session) = match Player::start(saved.trim(), cc.egui_ctx.clone()) {
+            Ok((p, true)) => (Ok(p), Session::load()),
+            Ok((p, false)) => {
+                Session::clear();
+                (Ok(p), Session::default())
+            }
+            Err(e) => (Err(e), Session::default()),
+        };
+        let _ = std::fs::write(gui_pid_file(), std::process::id().to_string());
+        let mut app = App {
+            player,
+            thumbs: Thumbs::new(cc.egui_ctx.clone()),
+            library: Library::load(),
+            url: url.unwrap_or_default(),
+            tracks: session.tracks,
+            current_url: session.current_url,
+            loading: false,
+            status: None,
+            seek: None,
+            expanded,
+            tab: Tab::Recent,
+            tx,
+            rx,
+        };
+        if !app.url.is_empty() {
+            app.open(&cc.egui_ctx, false);
+        }
+        app
+    }
+
+    fn set_status(&mut self, ctx: &egui::Context, msg: impl Into<String>, error: bool) {
+        self.status = Some((msg.into(), error, Instant::now()));
+        ctx.request_repaint_after(Duration::from_secs(5));
+    }
+
+    fn open(&mut self, ctx: &egui::Context, append: bool) {
+        if self.loading || self.url.trim().is_empty() {
+            return;
+        }
+        self.loading = true;
+        let (url, tx, ctx) = (self.url.trim().to_string(), self.tx.clone(), ctx.clone());
+        thread::spawn(move || {
+            let res = sources::resolve(&url);
+            let _ = tx.send((append, url, res));
+            ctx.request_repaint();
+        });
+    }
+
+    fn on_resolved(&mut self, ctx: &egui::Context, append: bool, url: String, res: Result<(String, Vec<Track>), String>) {
+        self.loading = false;
+        let Ok(player) = &self.player else { return };
+        match res {
+            Err(e) => self.set_status(ctx, e, true),
+            Ok((name, tracks)) => {
+                self.library.touch(Entry::new(&url, &name, &tracks));
+                let append = append && !self.tracks.is_empty();
+                load(player, &tracks, append);
+                if append {
+                    let n = tracks.len();
+                    self.tracks.extend(tracks);
+                    self.set_status(ctx, format!("{n} añadida(s) a la cola"), false);
+                } else {
+                    self.tracks = tracks;
+                    self.current_url = Some(url);
+                    self.status = None;
+                }
+                Session::save(&self.current_url, &self.tracks);
+                self.url.clear();
+            }
+        }
+    }
+
+    fn play_entry(&mut self, entry: Entry) {
+        let Ok(player) = &self.player else { return };
+        load(player, &entry.tracks, false);
+        self.tracks = entry.tracks.clone();
+        self.current_url = Some(entry.url.clone());
+        self.status = None;
+        Session::save(&self.current_url, &self.tracks);
+        self.library.touch(entry);
+    }
+
+    /// Línea de estado que sustituye al artista: buscando, errores, avisos.
+    fn status_line(&self, st: &State) -> Option<(String, bool)> {
+        if self.loading {
+            return Some(("Buscando…".into(), false));
+        }
+        if let Some((m, err, t)) = &self.status {
+            if t.elapsed() < Duration::from_secs(5) {
+                return Some((m.clone(), *err));
+            }
+        }
+        st.error.clone().map(|e| (e, true))
+    }
+}
+
+impl eframe::App for App {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        ui::BG.to_normalized_gamma_f32()
+    }
+
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        while let Ok((append, url, res)) = self.rx.try_recv() {
+            self.on_resolved(ctx, append, url, res);
+        }
+
+        // Acciones que necesitan `&mut self` se aplican tras pintar.
+        let mut go: Option<bool> = None;
+        let mut play: Option<Entry> = None;
+        let mut fav: Option<String> = None;
+        let mut remove: Option<String> = None;
+        let mut jump: Option<usize> = None;
+        let mut device: Option<String> = None;
+        let mut toggle = false;
+        // Esc minimiza (salvo mientras se escribe en el campo de URL).
+        let mut minimize =
+            ctx.input(|i| i.key_pressed(egui::Key::Escape)) && ctx.memory(|m| m.focused().is_none());
+
+        let frame =egui::Frame::none().fill(ui::BG).inner_margin(egui::Margin::same(14.0));
+        egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
+            // Arrastrar desde cualquier hueco mueve la ventana (no hay barra de título).
+            let bg = ui.interact(ctx.screen_rect(), ui.id().with("drag"), Sense::drag());
+            if bg.drag_started() {
+                ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+            }
+
+            let player = match &self.player {
+                Ok(p) => p,
+                Err(e) => {
+                    ui.centered_and_justified(|ui| ui.label(RichText::new(e).color(ERROR)));
+                    return;
+                }
+            };
+            let st = player.snapshot();
+
+            // --- URL ---
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                // El "+" va dentro del campo (hueco de 34 px a la derecha) y fuera
+                // queda minimizar. desired_width no incluye el margen interior.
+                let margin = egui::Margin { left: 10.0, right: 34.0, top: 8.0, bottom: 8.0 };
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.url)
+                        .hint_text(RichText::new("Pega una URL de YouTube o Spotify").color(MUTED))
+                        .desired_width(ui.available_width() - 36.0 - margin.left - margin.right)
+                        .margin(margin),
+                );
+                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    go = Some(false);
+                }
+                let plus = Rect::from_center_size(pos2(r.rect.right() - 18.0, r.rect.center().y), Vec2::splat(26.0));
+                if ui::icon_at(ui, plus, ui.id().with("plus"), Icon::Plus).on_hover_text("Añadir a la cola").clicked() {
+                    go = Some(true);
+                }
+                let hint = "Minimizar: sigue sonando y vuelve desde la barra (Esc)";
+                if ui::icon_button(ui, Icon::Minimize, 30.0).on_hover_text(hint).clicked() {
+                    minimize = true;
+                }
+            });
+
+            // --- Sonando ahora ---
+            ui.add_space(12.0);
+            let current = usize::try_from(st.pos).ok().and_then(|i| self.tracks.get(i)).cloned();
+            let status = self.status_line(&st);
+            ui.horizontal(|ui| {
+                let size = 52.0;
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+                let tex = current.as_ref().and_then(|t| t.thumb.as_deref()).and_then(|u| self.thumbs.get(ctx, u));
+                ui::thumb(ui, r, tex, 8.0);
+                ui.add_space(2.0);
+
+                let controls_w = 30.0 + 38.0 + 30.0 + 3.0 * 4.0;
+                let text_w = (ui.available_width() - controls_w - 6.0).max(40.0);
+                ui.allocate_ui_with_layout(vec2(text_w, size), Layout::top_down(Align::Min), |ui| {
+                    // Ocupa todo el ancho aunque el título sea corto, para que
+                    // los controles queden siempre a la derecha.
+                    ui.set_min_width(text_w);
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.add_space(8.0);
+                    match &current {
+                        Some(t) => ui.add(ui::text(&t.title, 14.5, TEXT)),
+                        None => ui.add(ui::text("Nada sonando", 14.5, MUTED)),
+                    };
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        if self.loading {
+                            ui.add(egui::Spinner::new().size(11.0).color(MUTED));
+                        }
+                        match &status {
+                            Some((m, err)) => ui.add(ui::text(m, 12.0, if *err { ERROR } else { MUTED })),
+                            None => ui.add(ui::text(current.as_ref().map_or("", |t| &t.artist), 12.0, MUTED)),
+                        };
+                    });
+                });
+
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if ui::icon_button(ui, Icon::Prev, 30.0).clicked() {
+                    player.send(json!(["playlist-prev"]));
+                }
+                if ui::play_button(ui, st.paused || st.pos < 0, 38.0).clicked() {
+                    player.send(json!(["cycle", "pause"]));
+                }
+                if ui::icon_button(ui, Icon::Next, 30.0).clicked() {
+                    player.send(json!(["playlist-next"]));
+                }
+            });
+
+            // --- Progreso ---
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let dur = st.duration;
+                let t = self.seek.unwrap_or(st.time);
+                ui.add_sized([34.0, 16.0], ui::text(&fmt_time(t), 11.0, MUTED));
+                let w = ui.available_width() - 40.0;
+                let frac = if dur > 0.0 { (t / dur) as f32 } else { 0.0 };
+                let (r, p) = ui::bar(ui, frac, w);
+                if dur > 0.0 {
+                    // Burbuja con el minuto bajo el ratón (o el que arrastras).
+                    let x = if r.dragged() { p.map(|f| r.rect.left() + r.rect.width() * f) } else { r.hover_pos().map(|h| h.x) };
+                    if let Some(x) = x {
+                        let x = x.clamp(r.rect.left(), r.rect.right());
+                        let at = (x - r.rect.left()) / r.rect.width();
+                        ui::bubble(ui, pos2(x, r.rect.top()), &fmt_time(at as f64 * dur));
+                    }
+                    if let (true, Some(p)) = (r.dragged(), p) {
+                        self.seek = Some(p as f64 * dur);
+                    }
+                    if r.clicked() {
+                        if let Some(p) = p {
+                            player.set("time-pos", json!(p as f64 * dur));
+                        }
+                        self.seek = None;
+                    } else if r.drag_stopped() {
+                        if let Some(s) = self.seek.take() {
+                            player.set("time-pos", json!(s));
+                        }
+                    }
+                }
+                ui.add_sized([34.0, 16.0], ui::text(&fmt_time(dur), 11.0, MUTED));
+            });
+
+            // --- Salida, corazón, volumen, desplegar ---
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let cur = st.devices.iter().find(|d| d.name == st.device);
+                let label = cur.map(device_name).unwrap_or_else(|| "Salida de audio".into());
+                let (rect, resp) = ui.allocate_exact_size(vec2(180.0, 26.0), Sense::click());
+                if resp.hovered() {
+                    ui.painter().rect_filled(rect, 8.0, ui::SURFACE);
+                }
+                let icon_r = Rect::from_center_size(rect.left_center() + vec2(14.0, 0.0), Vec2::splat(12.0));
+                ui::paint_icon(ui.painter(), icon_r, Icon::Speaker, MUTED);
+                let text_r = Rect::from_min_max(rect.min + vec2(28.0, 5.0), rect.max - vec2(6.0, 4.0));
+                ui::put_left(ui, text_r, ui::text(&label, 12.0, if resp.hovered() { TEXT } else { MUTED }));
+                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                let popup = ui.make_persistent_id("devices");
+                if resp.clicked() {
+                    ui.memory_mut(|m| m.toggle_popup(popup));
+                }
+                egui::popup::popup_below_widget(ui, popup, &resp, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+                    ui.set_min_width(280.0);
+                    // "auto" sigue a la salida predeterminada; "pipewire" sería un duplicado.
+                    for d in st.devices.iter().filter(|d| d.name != "pipewire") {
+                        let sel = d.name == st.device;
+                        let txt = RichText::new(device_name(d)).size(13.0).color(if sel { TEXT } else { MUTED });
+                        if ui.selectable_label(sel, txt).clicked() {
+                            device = Some(d.name.clone());
+                        }
+                    }
+                });
+
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let chevron = if self.expanded { Icon::ChevronUp } else { Icon::ChevronDown };
+                    let hint = if self.expanded { "Ocultar" } else { "Recientes y favoritos" };
+                    if ui::icon_button(ui, chevron, 26.0).on_hover_text(hint).clicked() {
+                        toggle = true;
+                    }
+                    ui.add_space(4.0);
+                    let (r, p) = ui::bar(ui, (st.volume / 100.0) as f32, 64.0);
+                    if r.dragged() || r.clicked() {
+                        if let Some(p) = p {
+                            player.set("volume", json!((p * 100.0).round()));
+                        }
+                    }
+                    ui.add_space(4.0);
+                    if let Some(u) = &self.current_url {
+                        let is_fav = self.library.is_fav(u);
+                        let hint = if is_fav { "Quitar de favoritos" } else { "Añadir a favoritos" };
+                        if ui::icon_button(ui, Icon::Heart(is_fav), 26.0).on_hover_text(hint).clicked() {
+                            fav = Some(u.clone());
+                        }
+                    }
+                });
+            });
+
+            if !self.expanded {
+                return;
+            }
+
+            // --- Recientes / Favoritos / Cola ---
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 18.0;
+                ui.add_space(4.0);
+                for (t, name) in [(Tab::Recent, "Recientes"), (Tab::Favs, "Favoritos"), (Tab::Queue, "Cola")] {
+                    if ui::tab(ui, name, self.tab == t).clicked() {
+                        self.tab = t;
+                    }
+                }
+            });
+            ui.add_space(10.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
+
+            let empty = |ui: &mut egui::Ui, msg: &str| {
+                ui.add_space(24.0);
+                ui.vertical_centered(|ui| ui.label(RichText::new(msg).size(12.5).color(MUTED)));
+            };
+            match self.tab {
+                Tab::Queue => {
+                    if self.tracks.is_empty() {
+                        return empty(ui, "La cola está vacía");
+                    }
+                    egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, ui::ROW_H, self.tracks.len(), |ui, range| {
+                        for i in range {
+                            let t = &self.tracks[i];
+                            let tex = t.thumb.as_deref().and_then(|u| self.thumbs.get(ctx, u));
+                            let id = ui.id().with(("q", i));
+                            if ui::row(ui, id, tex, &t.title, &t.artist, i as i64 == st.pos, None).clicked {
+                                jump = Some(i);
+                            }
+                        }
+                    });
+                }
+                Tab::Recent | Tab::Favs => {
+                    let only_favs = self.tab == Tab::Favs;
+                    let items: Vec<&Entry> = self.library.entries.iter().filter(|e| !only_favs || e.fav).collect();
+                    if items.is_empty() {
+                        let msg = if only_favs {
+                            "Marca algo con el corazón y aparecerá aquí"
+                        } else {
+                            "Lo que reproduzcas aparecerá aquí"
+                        };
+                        return empty(ui, msg);
+                    }
+                    egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, ui::ROW_H, items.len(), |ui, range| {
+                        for e in &items[range] {
+                            let tex = e.thumb.as_deref().and_then(|u| self.thumbs.get(ctx, u));
+                            let active = self.current_url.as_deref() == Some(e.url.as_str());
+                            let id = ui.id().with(("e", &e.url));
+                            let out = ui::row(ui, id, tex, &e.title, &e.subtitle, active, Some(e.fav));
+                            if out.heart {
+                                fav = Some(e.url.clone());
+                            } else if out.remove {
+                                remove = Some(e.url.clone());
+                            } else if out.clicked {
+                                play = Some((*e).clone());
+                            }
+                        }
+                    });
+                }
+            }
+        });
+
+        if let Some(append) = go {
+            self.open(ctx, append);
+        }
+        if let Some(e) = play {
+            self.play_entry(e);
+        }
+        if let Some(u) = fav {
+            self.library.toggle_fav(&u);
+        }
+        if let Some(u) = remove {
+            self.library.remove(&u);
+        }
+        if let (Some(i), Ok(p)) = (jump, &self.player) {
+            p.set("playlist-pos", json!(i));
+            p.set("pause", json!(false));
+        }
+        if let (Some(d), Ok(p)) = (device, &self.player) {
+            p.set("audio-device", json!(d));
+            let _ = std::fs::create_dir_all(library::config_dir());
+            let _ = std::fs::write(device_file(), d);
+        }
+        if toggle {
+            self.expanded = !self.expanded;
+            let w = ctx.screen_rect().width();
+            let h = if self.expanded { EXPANDED_H } else { COMPACT_H };
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(vec2(w, h)));
+        }
+        if minimize {
+            // Sin nada cargado no hay nada que dejar sonando: se cierra del todo.
+            if let Ok(p) = &mut self.player {
+                if !self.tracks.is_empty() {
+                    p.detach();
+                }
+            }
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        let mine = std::fs::read_to_string(gui_pid_file()).is_ok_and(|s| s.trim() == std::process::id().to_string());
+        if mine {
+            let _ = std::fs::remove_file(gui_pid_file());
+        }
+        // Cerrar de verdad (Mod+Q) para mpv y olvida la cola; minimizar la conserva.
+        if !matches!(&self.player, Ok(p) if p.kept()) {
+            Session::clear();
+        }
+    }
+}

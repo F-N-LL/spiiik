@@ -1,0 +1,225 @@
+//! Controla un proceso `mpv` en segundo plano a través de su socket IPC (JSON).
+
+use eframe::egui;
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+#[derive(Clone, Default)]
+pub struct Device {
+    pub name: String,
+    pub desc: String,
+}
+
+#[derive(Clone, Default)]
+pub struct State {
+    pub pos: i64,
+    pub paused: bool,
+    pub time: f64,
+    pub duration: f64,
+    pub volume: f64,
+    pub device: String,
+    pub devices: Vec<Device>,
+    pub error: Option<String>,
+}
+
+/// Carpeta de la sesión actual (`$XDG_RUNTIME_DIR/spiiik`): socket de mpv,
+/// pid de la ventana y cola. Se borra sola al cerrar sesión, igual que mpv.
+pub fn runtime_dir() -> PathBuf {
+    let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
+    let dir = PathBuf::from(dir).join("spiiik");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+/// Posiciones guardadas por canción (`~/.local/state/spiiik/watch_later`).
+fn watch_later_dir() -> PathBuf {
+    let base = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).unwrap_or_else(|| {
+        PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(".local/state")
+    });
+    let dir = base.join("spiiik").join("watch_later");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+pub fn socket_path() -> PathBuf {
+    runtime_dir().join("mpv.sock")
+}
+
+/// Envía un comando suelto al mpv en marcha (para los comandos de Waybar).
+pub fn send_once(cmd: Value) -> bool {
+    match UnixStream::connect(socket_path()) {
+        Ok(mut s) => writeln!(s, "{}", json!({ "command": cmd })).is_ok(),
+        Err(_) => false,
+    }
+}
+
+/// Cierra el mpv en marcha guardando antes la posición de la canción.
+pub fn quit_saving() {
+    if send_once(json!(["script-message", "spiiik-save"])) {
+        thread::sleep(Duration::from_millis(150));
+        send_once(json!(["quit"]));
+    }
+}
+
+pub struct Player {
+    /// `None` si nos conectamos a un mpv que ya sonaba.
+    child: Option<Child>,
+    sock: Mutex<UnixStream>,
+    path: PathBuf,
+    /// Al minimizar, mpv sigue sonando cuando se cierra la ventana.
+    keep: bool,
+    pub state: Arc<Mutex<State>>,
+}
+
+impl Player {
+    /// Se conecta al mpv de spiiik si ya está sonando (devuelve `true`) o lanza uno nuevo.
+    pub fn start(device: &str, ctx: egui::Context) -> Result<(Self, bool), String> {
+        let path = socket_path();
+        let (child, stream, reused) = match UnixStream::connect(&path) {
+            Ok(s) => (None, s, true),
+            Err(_) => {
+                let (child, s) = spawn_mpv(&path, device)?;
+                (Some(child), s, false)
+            }
+        };
+        let reader = stream.try_clone().map_err(|e| e.to_string())?;
+
+        let state = Arc::new(Mutex::new(State { pos: -1, volume: 100.0, ..Default::default() }));
+        let st = state.clone();
+        thread::spawn(move || {
+            for line in BufReader::new(reader).lines() {
+                let Ok(line) = line else { break };
+                let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+                handle_event(&v, &mut st.lock().unwrap());
+                ctx.request_repaint();
+            }
+        });
+
+        let player = Player { child, sock: Mutex::new(stream), path, keep: false, state };
+        let props = ["playlist-pos", "pause", "time-pos", "duration", "volume", "audio-device", "audio-device-list"];
+        for (i, p) in props.iter().enumerate() {
+            player.send(json!(["observe_property", i + 1, p]));
+        }
+        Ok((player, reused))
+    }
+
+    /// Deja mpv sonando cuando se cierre la ventana.
+    pub fn detach(&mut self) {
+        self.keep = true;
+    }
+
+    pub fn kept(&self) -> bool {
+        self.keep
+    }
+
+    pub fn send(&self, cmd: Value) {
+        let mut s = self.sock.lock().unwrap();
+        let _ = writeln!(s, "{}", json!({ "command": cmd }));
+    }
+
+    pub fn set(&self, prop: &str, val: Value) {
+        self.send(json!(["set_property", prop, val]));
+    }
+
+    pub fn snapshot(&self) -> State {
+        self.state.lock().unwrap().clone()
+    }
+}
+
+fn spawn_mpv(path: &PathBuf, device: &str) -> Result<(Child, UnixStream), String> {
+    let _ = std::fs::remove_file(path);
+    let mut cmd = Command::new("mpv");
+    cmd.args([
+        "--idle=yes",
+        "--no-video",
+        "--no-terminal",
+        "--audio-client-name=spiiik",
+        "--ytdl-format=bestaudio/best",
+    ])
+    .arg(format!("--input-ipc-server={}", path.display()));
+    if !device.is_empty() {
+        cmd.arg(format!("--audio-device={device}"));
+    }
+    // Recordar por dónde ibas en cada canción (ver resume.lua).
+    let script = runtime_dir().join("resume.lua");
+    let _ = std::fs::write(&script, include_str!("resume.lua"));
+    cmd.args(["--resume-playback=yes", "--watch-later-options=start"])
+        .arg(format!("--watch-later-dir={}", watch_later_dir().display()))
+        .arg(format!("--script={}", script.display()));
+    // Grupo de procesos propio: si se cierra la terminal o la ventana, mpv sigue.
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("No se pudo lanzar mpv ({e}). ¿Está instalado?"))?;
+    for _ in 0..50 {
+        if let Ok(s) = UnixStream::connect(path) {
+            return Ok((child, s));
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    Err("mpv no respondió".into())
+}
+
+fn handle_event(v: &Value, s: &mut State) {
+    match v["event"].as_str() {
+        Some("property-change") => {
+            let d = &v["data"];
+            match v["name"].as_str().unwrap_or("") {
+                "playlist-pos" => s.pos = d.as_i64().unwrap_or(-1),
+                "pause" => s.paused = d.as_bool().unwrap_or(false),
+                "time-pos" => s.time = d.as_f64().unwrap_or(0.0),
+                "duration" => s.duration = d.as_f64().unwrap_or(0.0),
+                "volume" => s.volume = d.as_f64().unwrap_or(100.0),
+                "audio-device" => s.device = d.as_str().unwrap_or("").to_string(),
+                "audio-device-list" => {
+                    s.devices = d
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .map(|x| Device {
+                                    name: x["name"].as_str().unwrap_or("").into(),
+                                    desc: x["description"].as_str().unwrap_or("").into(),
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                }
+                _ => {}
+            }
+        }
+        Some("end-file") if v["reason"] == "error" => {
+            s.error = Some(format!(
+                "No se pudo reproducir: {}",
+                v["file_error"].as_str().unwrap_or("error desconocido")
+            ))
+        }
+        Some("file-loaded") => s.error = None,
+        _ => {}
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        if self.keep {
+            return;
+        }
+        // Cerrar guarda la posición (resume.lua); el script corre en su propio
+        // hilo dentro de mpv, así que le damos un momento antes de salir.
+        self.send(json!(["script-message", "spiiik-save"]));
+        thread::sleep(Duration::from_millis(150));
+        self.send(json!(["quit"]));
+        thread::sleep(Duration::from_millis(100));
+        if let Some(child) = &mut self.child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let _ = std::fs::remove_file(&self.path);
+    }
+}

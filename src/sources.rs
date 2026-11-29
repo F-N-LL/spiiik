@@ -1,0 +1,137 @@
+//! Convierte una URL (YouTube, Spotify o cualquier web que soporte yt-dlp)
+//! en una lista de pistas con título, artista, miniatura y qué debe reproducir mpv.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::process::Command;
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Track {
+    pub title: String,
+    pub artist: String,
+    pub thumb: Option<String>,
+    /// Lo que se le pasa a mpv: una URL, o `ytdl://ytsearch1:...` para Spotify.
+    pub target: String,
+}
+
+/// Devuelve (nombre de la colección, pistas).
+pub fn resolve(url: &str) -> Result<(String, Vec<Track>), String> {
+    let url = url.trim();
+    if url.is_empty() {
+        return Err("Pega una URL primero".into());
+    }
+    if url.contains("spotify.com") {
+        spotify(url)
+    } else {
+        ytdlp(url)
+    }
+}
+
+fn s(v: &Value) -> String {
+    v.as_str().unwrap_or("").replace('\u{a0}', " ")
+}
+
+fn ytdlp(url: &str) -> Result<(String, Vec<Track>), String> {
+    let out = Command::new("yt-dlp")
+        .args(["-J", "--flat-playlist", "--no-warnings", url])
+        .output()
+        .map_err(|e| format!("No se pudo lanzar yt-dlp ({e}). ¿Está instalado?"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(err.lines().last().unwrap_or("yt-dlp falló").to_string());
+    }
+    let v: Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
+
+    let artist = |e: &Value| {
+        ["artist", "channel", "uploader"]
+            .iter()
+            .map(|k| s(&e[*k]))
+            .find(|x| !x.is_empty())
+            .unwrap_or_default()
+    };
+    let thumb = |e: &Value| {
+        e["thumbnail"].as_str().map(String::from).or_else(|| {
+            e["thumbnails"].as_array()?.last()?["url"].as_str().map(String::from)
+        })
+    };
+
+    let tracks: Vec<Track> = match v["entries"].as_array() {
+        Some(entries) => entries
+            .iter()
+            .filter_map(|e| {
+                let target = e["url"].as_str().or(e["webpage_url"].as_str())?.to_string();
+                Some(Track { title: s(&e["title"]), artist: artist(e), thumb: thumb(e), target })
+            })
+            .collect(),
+        None => vec![Track {
+            title: s(&v["title"]),
+            artist: artist(&v),
+            thumb: thumb(&v),
+            target: v["webpage_url"].as_str().unwrap_or(url).to_string(),
+        }],
+    };
+
+    if tracks.is_empty() {
+        return Err("No se encontró nada que reproducir".into());
+    }
+    let name = if v["entries"].is_array() { s(&v["title"]) } else { String::new() };
+    Ok((name, tracks))
+}
+
+/// Spotify no deja reproducir su audio sin Premium, así que leemos los datos
+/// públicos de su página "embed" (título, artista, portada) y buscamos cada
+/// canción en YouTube.
+fn spotify(url: &str) -> Result<(String, Vec<Track>), String> {
+    let (kind, id) = ["track", "album", "playlist"]
+        .iter()
+        .find_map(|k| {
+            let pat = format!("/{k}/");
+            let i = url.find(&pat)? + pat.len();
+            let id: String = url[i..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+            (!id.is_empty()).then(|| (*k, id))
+        })
+        .ok_or("URL de Spotify no reconocida (usa una canción, álbum o playlist)")?;
+
+    let html = ureq::get(&format!("https://open.spotify.com/embed/{kind}/{id}"))
+        .set("User-Agent", "Mozilla/5.0")
+        .call()
+        .map_err(|e| format!("Spotify no respondió: {e}"))?
+        .into_string()
+        .map_err(|e| e.to_string())?;
+
+    let tag = r#"<script id="__NEXT_DATA__" type="application/json">"#;
+    let i = html.find(tag).ok_or("Spotify cambió su página; no encuentro los datos")? + tag.len();
+    let j = html[i..].find("</script>").ok_or("Datos de Spotify incompletos")? + i;
+    let v: Value = serde_json::from_str(&html[i..j]).map_err(|e| e.to_string())?;
+    let e = &v["props"]["pageProps"]["state"]["data"]["entity"];
+
+    let cover = e["visualIdentity"]["image"].as_array().and_then(|imgs| {
+        imgs.iter()
+            .find(|x| x["maxWidth"] == 300)
+            .or(imgs.first())
+            .and_then(|x| x["url"].as_str())
+            .map(String::from)
+    });
+    let make = |title: String, artist: String| Track {
+        target: format!("ytdl://ytsearch1:{artist} - {title}"),
+        title,
+        artist,
+        thumb: cover.clone(),
+    };
+
+    let name = s(&e["name"]);
+    let tracks: Vec<Track> = match e["trackList"].as_array() {
+        Some(list) => list.iter().map(|t| make(s(&t["title"]), s(&t["subtitle"]))).collect(),
+        None => {
+            let artist = e["artists"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|x| x["name"].as_str()).collect::<Vec<_>>().join(", "))
+                .unwrap_or_default();
+            vec![make(name.clone(), artist)]
+        }
+    };
+    if tracks.is_empty() {
+        return Err("Esa URL de Spotify no tiene canciones".into());
+    }
+    Ok((if kind == "track" { String::new() } else { name }, tracks))
+}

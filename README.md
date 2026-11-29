@@ -1,0 +1,72 @@
+# spiiik
+
+Mini reproductor oscuro y minimalista: pegas una URL de YouTube o Spotify y suena por la salida que elijas (p. ej. el altavoz BT), mientras el resto del sistema sigue por los altavoces normales.
+
+## Requisitos (Fedora)
+
+```bash
+sudo dnf install cargo gcc mpv yt-dlp
+```
+
+## Compilar e instalar
+
+```bash
+cargo build --release && install -Dm755 target/release/spiiik ~/.local/bin/spiiik
+```
+
+## Uso
+
+- Pega la URL y pulsa Enter (reproduce ya) o **+** (añade a la cola).
+- **Salida** (abajo a la izquierda): elige el altavoz BT. Se recuerda en `~/.config/spiiik/device`.
+- **♡**: marca como favorita la URL que está sonando.
+- **⌄**: despliega *Recientes*, *Favoritos* y *Cola*. Clic en una entrada para reproducirla; clic derecho para quitarla del historial.
+- Pasa el ratón por la barra de progreso para ver a qué minuto saltarías.
+- Recuerda por dónde ibas en cada canción: se guarda **solo al pausar o al cerrar** spiiik (saltar de canción no guarda nada). Al volver a ponerla sigue desde ahí; si la canción termina, la próxima vez empieza desde el principio. Las posiciones están en `~/.local/state/spiiik/watch_later/`.
+- Arrastra desde cualquier hueco para mover la ventana.
+- **—** o **Esc**: minimiza. La ventana se cierra pero la música sigue; vuelve desde Waybar o abriendo spiiik otra vez (recupera la cola).
+- Cerrar la ventana con Mod+Q para la música del todo.
+- Desde terminal: `spiiik [--expanded] [URL]`.
+
+## Waybar
+
+`spiiik --waybar` es un módulo custom: un botón play/pausa (oculto si no hay nada cargado) con el título de la canción al pasar el ratón.
+
+```jsonc
+"custom/spiiik": {
+    "exec": "$HOME/.local/bin/spiiik --waybar",
+    "return-type": "json",
+    "escape": false,
+    "tooltip": true,
+    "on-click": "$HOME/.local/bin/spiiik --pause",         // play/pausa
+    "on-click-right": "$HOME/.local/bin/spiiik --toggle",  // mostrar u ocultar la ventana
+    "on-click-middle": "$HOME/.local/bin/spiiik --quit"    // cerrar todo
+}
+```
+
+Estilo: `#custom-spiiik { font-family: "Font Awesome 6 Free"; font-weight: 900; }`.
+
+Otros comandos: `spiiik --next`, `spiiik --prev`.
+
+La sesión en curso (socket de mpv, cola, pid de la ventana) vive en `$XDG_RUNTIME_DIR/spiiik/`.
+
+Historial y favoritos: `~/.config/spiiik/library.json` (una entrada por URL pegada, con sus pistas, así que volver a reproducirla es instantáneo).
+
+## Fuentes
+
+- YouTube: vídeos y playlists (y cualquier web que soporte yt-dlp).
+- Spotify: canciones, álbumes y playlists. Lee título, artista y portada de la página pública de Spotify y busca cada canción en YouTube (sin cuenta). A veces puede elegir otra versión.
+- Si YouTube deja de funcionar: `sudo dnf upgrade yt-dlp`.
+
+## Niri
+
+Regla en `~/.config/niri/config.kdl` para que abra flotante arriba a la derecha:
+
+```kdl
+window-rule {
+    match app-id=r#"^spiiik$"#
+    open-floating true
+    default-floating-position x=24 y=24 relative-to="top-right"
+    geometry-corner-radius 14
+    clip-to-geometry true
+}
+```
