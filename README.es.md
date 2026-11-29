@@ -72,3 +72,7 @@ window-rule {
     clip-to-geometry true
 }
 ```
+
+## Licencia
+
+[MIT](LICENSE)

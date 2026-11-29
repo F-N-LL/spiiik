@@ -136,3 +136,7 @@ Files:
 | `~/.config/spiiik/device` | Chosen audio output |
 | `~/.local/state/spiiik/watch_later/` | Saved positions |
 | `$XDG_RUNTIME_DIR/spiiik/` | Current session: mpv socket, queue, window pid |
+
+## License
+
+[MIT](LICENSE)
