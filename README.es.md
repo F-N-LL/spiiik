@@ -4,6 +4,11 @@
 
 Mini reproductor oscuro y minimalista: pegas una URL de YouTube o Spotify y suena por la salida que elijas (p. ej. el altavoz BT), mientras el resto del sistema sigue por los altavoces normales.
 
+<p align="center">
+  <img src="docs/screenshot.png" width="332" alt="spiiik reproduciendo Big Buck Bunny, con Recientes desplegado">
+  <br><sub>Contenido de la captura: películas abiertas de la Blender Foundation (CC BY).</sub>
+</p>
+
 ## Requisitos (Fedora)
 
 ```bash
@@ -58,21 +63,23 @@ Historial y favoritos: `~/.config/spiiik/library.json` (una entrada por URL pega
 
 - YouTube: vídeos y playlists (y cualquier web que soporte yt-dlp).
 - Spotify: canciones, álbumes y playlists. Lee título, artista y portada de la página pública de Spotify y busca cada canción en YouTube (sin cuenta). A veces puede elegir otra versión.
+- Carga rápida: solo audio en calidad media/alta (normalmente Opus ~130 kbps). Si es un vídeo suelto, mpv usa el stream que yt-dlp ya encontró al leer la URL (no lo extrae dos veces), y mientras suena una canción se preparan las dos siguientes, así que saltar es casi instantáneo.
 - Si YouTube deja de funcionar: `sudo dnf upgrade yt-dlp`.
 
 ## Niri
 
-Regla en `~/.config/niri/config.kdl` para que abra flotante arriba a la derecha:
+Regla en `~/.config/niri/config.kdl` para que abra como columna estrecha junto a las demás ventanas (a toda altura, las listas se ven siempre):
 
 ```kdl
 window-rule {
     match app-id=r#"^spiiik$"#
-    open-floating true
-    default-floating-position x=24 y=24 relative-to="top-right"
+    default-column-width { fixed 380; }
     geometry-corner-radius 14
     clip-to-geometry true
 }
 ```
+
+Si la prefieres flotante y pequeña en una esquina, usa `open-floating true` y `default-floating-position x=24 y=24 relative-to="top-right"`: abre compacta y crece hacia abajo al desplegar.
 
 ## Licencia
 

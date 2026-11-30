@@ -8,11 +8,16 @@ No browser tab, no Spotify account. Under the hood it's [mpv](https://mpv.io) an
 
 > The interface is in Spanish.
 
+<p align="center">
+  <img src="docs/screenshot.png" width="332" alt="spiiik playing Big Buck Bunny, with the Recent drawer open">
+  <br><sub>Content shown: Blender Foundation open movies (CC BY).</sub>
+</p>
+
 ## Features
 
 - **Per-app audio output.** Pick the output inside spiiik; only spiiik's sound goes there. The choice is remembered.
 - **YouTube and Spotify.** Videos and playlists from YouTube (and any site yt-dlp supports). Spotify tracks, albums and playlists work without an account: spiiik reads the title, artist and cover from Spotify's public page and plays each song from YouTube.
-- **Compact window.** Opens at 380×202 with cover, title, controls, progress and volume. A drawer below expands it to show **Recent**, **Favourites** and **Queue**.
+- **Compact window.** Opens at 380×202 with cover, title, controls, progress and volume. A drawer below expands it to show **Recent**, **Favourites** and **Queue**. Tiled at full height (e.g. as a narrow niri column), the lists are always shown.
 - **History and favourites.** Every link you paste is saved with its tracks, so replaying it is instant. Heart anything to keep it in Favourites.
 - **Minimize to the background.** The music keeps playing with the window closed; reopen spiiik (or click the Waybar button) and the queue comes back where it was.
 - **Remembers where you left off.** Pausing or closing saves the song's position; play it again later and it continues from there. Skipping doesn't save anything, and songs that finish start from the beginning next time.
@@ -110,24 +115,24 @@ The module outputs nothing (and Waybar hides it) while nothing is loaded. It lis
 
 ## niri
 
-To open spiiik as a small floating window in the top-right corner that grows downwards when you open the drawer:
+To give spiiik a narrow column of its own next to your other windows (at full height the lists are always visible):
 
 ```kdl
 window-rule {
     match app-id=r#"^spiiik$"#
-    open-floating true
-    default-floating-position x=24 y=24 relative-to="top-right"
+    default-column-width { fixed 380; }
     geometry-corner-radius 14
     clip-to-geometry true
 }
 ```
 
-The window has no title bar; on other compositors, floating it is up to your window rules.
+The window has no title bar. If you prefer it floating, small in a corner, use `open-floating true` and `default-floating-position x=24 y=24 relative-to="top-right"` instead: it then opens compact and grows downwards when you open the drawer.
 
 ## How it works
 
 - The window is a client of an **mpv** process that it starts with `--idle` and talks to over mpv's JSON IPC socket. mpv runs in its own process group, which is why it keeps playing after the window closes; the next window reconnects to the same socket.
 - Links are resolved with **yt-dlp** (`-J --flat-playlist`). For **Spotify**, spiiik reads the metadata embedded in Spotify's public embed page and queues `ytdl://ytsearch1:<artist> - <title>` for each track, so occasionally it may pick a different version of a song.
+- **Fast starts.** Resolving a YouTube stream with yt-dlp takes ~2 s, opening it ~0.2 s. For a single video, the stream yt-dlp already found while reading the link is handed to mpv, so it isn't extracted twice; while a song plays, the next two are resolved in the background, so skipping is near-instant. Audio only, medium/high quality (`ba[abr<=192]`, usually Opus ~130 kbps).
 - Positions use mpv's *watch later* (position only) driven by a small Lua script (`src/spiiik.lua`).
 
 Files:

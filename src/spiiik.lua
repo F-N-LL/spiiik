@@ -90,3 +90,159 @@ end
 
 mp.register_script_message("spiiik-next", go_next)
 mp.register_script_message("spiiik-prev", go_prev)
+
+---------------------------------------------------------------- carga rápida
+-- Sacar el stream de YouTube con yt-dlp cuesta ~2 s; abrirlo después, ~0,2 s.
+-- Así que: (1) si la ventana ya lo resolvió (vídeo suelto) nos lo pasa con
+-- `spiiik-direct` y mpv no vuelve a llamar a yt-dlp; (2) mientras suena una
+-- canción se resuelven las dos siguientes, y saltar a ellas es instantáneo.
+-- Si algo falla, el ytdl_hook de mpv se encarga como siempre.
+
+local utils = require("mp.utils")
+
+local direct = {}  -- ruta en la cola -> {url, title, chapters, headers}
+local pending = {} -- ruta -> funciones a llamar cuando termine yt-dlp
+local chapters_next = nil
+local used = nil -- ruta abierta con un stream de la caché
+
+local function parse(json)
+    local v = utils.parse_json(json or "")
+    if type(v) ~= "table" or type(v.url) ~= "string" then
+        return nil
+    end
+    local chapters = {}
+    for _, c in ipairs(type(v.chapters) == "table" and v.chapters or {}) do
+        chapters[#chapters + 1] = { time = c.start_time or 0, title = c.title or "" }
+    end
+    return { url = v.url, title = v.title, chapters = chapters, headers = v.http_headers }
+end
+
+-- Las URLs de googlevideo caducan (?expire=...); con menos de 10 min, no valen.
+local function fresh(info)
+    local expire = tonumber(info.url:match("[?&/]expire[=/](%d+)"))
+    return not expire or expire - os.time() > 600
+end
+
+-- Solo YouTube (y búsquedas): el resto de webs las sigue llevando ytdl_hook.
+local function ytdl_target(path)
+    if path:find("^ytdl://") then
+        return path:sub(8)
+    end
+    if path:find("^https?://[%w%.]*youtube%.com/") or path:find("^https?://youtu%.be/") then
+        return path
+    end
+end
+
+local function resolve(path, done)
+    if pending[path] then
+        if done then
+            table.insert(pending[path], done)
+        end
+        return
+    end
+    local target = ytdl_target(path)
+    if not target then
+        if done then
+            done()
+        end
+        return
+    end
+    pending[path] = { done }
+    mp.command_native_async({
+        name = "subprocess",
+        args = { "yt-dlp", "-j", "--no-warnings", "--no-playlist",
+                 "-f", mp.get_property("ytdl-format", "ba/b"), target },
+        capture_stdout = true,
+        capture_stderr = true,
+        playback_only = false,
+    }, function(ok, res)
+        if ok and res.status == 0 then
+            direct[path] = parse(res.stdout)
+        end
+        local callbacks = pending[path]
+        pending[path] = nil
+        for _, cb in ipairs(callbacks) do
+            cb()
+        end
+    end)
+end
+
+mp.register_script_message("spiiik-direct", function(path, json)
+    direct[path] = parse(json)
+end)
+
+local function prefetch()
+    local pos = mp.get_property_number("playlist-pos", -1)
+    local count = mp.get_property_number("playlist-count", 0)
+    for i = math.max(pos, 0) + 1, math.min(pos + 2, count - 1) do
+        local path = mp.get_property("playlist/" .. i .. "/filename")
+        local info = path and direct[path]
+        if path and not (info and fresh(info)) then
+            resolve(path)
+        end
+    end
+end
+
+local function use(path, info)
+    used = path
+    mp.set_property("stream-open-filename", info.url)
+    if info.title then
+        mp.set_property("file-local-options/force-media-title", info.title)
+    end
+    if type(info.headers) == "table" then
+        local fields = {}
+        for k, v in pairs(info.headers) do
+            fields[#fields + 1] = k .. ": " .. v
+        end
+        mp.set_property_native("file-local-options/http-header-fields", fields)
+    end
+    chapters_next = info.chapters
+end
+
+-- Antes que ytdl_hook (prioridad 10).
+mp.add_hook("on_load", 9, function(hook)
+    chapters_next = nil
+    used = nil
+    local path = mp.get_property("path", "")
+    prefetch()
+    local info = direct[path]
+    if info and fresh(info) then
+        return use(path, info)
+    end
+    if not ytdl_target(path) then
+        return
+    end
+    -- La resolvemos nosotros (o esperamos a la precarga que ya está en marcha).
+    hook:defer()
+    resolve(path, function()
+        local got = direct[path]
+        if got then
+            use(path, got)
+        end
+        hook:cont()
+    end)
+end)
+
+-- Los capítulos de YouTube vienen de yt-dlp, no del archivo de audio.
+mp.add_hook("on_preloaded", 50, function()
+    if chapters_next and #chapters_next > 0 then
+        mp.set_property_native("chapter-list", chapters_next)
+    end
+    chapters_next = nil
+end)
+
+-- Al añadir canciones a la cola, preparar las siguientes.
+mp.observe_property("playlist-count", "number", function()
+    if mp.get_property_number("playlist-pos", -1) >= 0 then
+        prefetch()
+    end
+end)
+
+-- Si un stream guardado falla (caducado antes de tiempo), se olvida: la
+-- próxima vez esa canción se vuelve a resolver.
+mp.register_event("end-file", function(e)
+    if e.reason == "error" and used then
+        direct[used] = nil
+    end
+    used = nil
+end)

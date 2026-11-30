@@ -140,10 +140,8 @@ fn device_file() -> std::path::PathBuf {
 }
 
 fn device_name(d: &Device) -> String {
-    if d.name == "auto" || d.name == "pipewire" {
-        "Predeterminada".into()
-    } else if d.name.contains("bluez") {
-        format!("BT · {}", d.desc)
+    if d.name.contains("bluez") {
+        format!("Bluetooth · {}", d.desc)
     } else {
         d.desc.clone()
     }
@@ -164,6 +162,9 @@ fn load(player: &Player, tracks: &[Track], append: bool) {
         player.send(json!(["playlist-clear"]));
     }
     for (i, t) in tracks.iter().enumerate() {
+        if let Some(d) = &t.direct {
+            player.send(json!(["script-message", "spiiik-direct", t.target, d]));
+        }
         let mode = if append { "append-play" } else if i == 0 { "replace" } else { "append" };
         player.send(json!(["loadfile", t.target, mode]));
     }
@@ -266,6 +267,9 @@ impl App {
         if self.loading {
             return Some(("Buscando…".into(), false));
         }
+        if st.loading || st.buffering {
+            return Some(("Cargando…".into(), false));
+        }
         if let Some((m, err, t)) = &self.status {
             if t.elapsed() < Duration::from_secs(5) {
                 return Some((m.clone(), *err));
@@ -298,6 +302,9 @@ impl eframe::App for App {
             ctx.input(|i| i.key_pressed(egui::Key::Escape)) && ctx.memory(|m| m.focused().is_none());
 
         let frame =egui::Frame::none().fill(ui::BG).inner_margin(egui::Margin::same(14.0));
+        // En mosaico (columna de niri a toda altura) el compositor decide el
+        // tamaño: el historial se ve siempre y sobra el botón de desplegar.
+        let tiled = ctx.screen_rect().height() > EXPANDED_H + 20.0;
         egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
             // Arrastrar desde cualquier hueco mueve la ventana (no hay barra de título).
             let bg = ui.interact(ctx.screen_rect(), ui.id().with("drag"), Sense::drag());
@@ -374,7 +381,7 @@ impl eframe::App for App {
                     };
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 5.0;
-                        if self.loading {
+                        if self.loading || st.loading || st.buffering {
                             ui.add(egui::Spinner::new().size(11.0).color(MUTED));
                         }
                         // Con capítulos (mixes) se ve en cuál estás; si no, el artista.
@@ -395,7 +402,7 @@ impl eframe::App for App {
                 if ui::icon_button_if(ui, Icon::Prev, 30.0, st.pos >= 0).on_hover_text(prev_hint).clicked() {
                     player.send(json!(["script-message", "spiiik-prev"]));
                 }
-                if ui::play_button(ui, st.paused || st.pos < 0, 38.0).clicked() {
+                if ui::play_button(ui, st.paused || st.pos < 0, st.pos >= 0 && (st.loading || st.buffering), 38.0).clicked() {
                     player.send(json!(["cycle", "pause"]));
                 }
                 let next_hint = if st.chapters.is_empty() { "Siguiente" } else { "Capítulo siguiente" };
@@ -453,7 +460,11 @@ impl eframe::App for App {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 let cur = st.devices.iter().find(|d| d.name == st.device);
-                let label = cur.map(device_name).unwrap_or_else(|| "Salida de audio".into());
+                let label = match cur {
+                    Some(d) => device_name(d),
+                    None if st.device.is_empty() || st.device == "auto" => "Predeterminada".into(),
+                    None => "Salida de audio".into(),
+                };
                 let (rect, resp) = ui.allocate_exact_size(vec2(180.0, 26.0), Sense::click());
                 if resp.hovered() {
                     ui.painter().rect_filled(rect, 8.0, ui::SURFACE);
@@ -465,28 +476,43 @@ impl eframe::App for App {
                 let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                 let popup = ui.make_persistent_id("devices");
                 if resp.clicked() {
+                    if !ui.memory(|m| m.is_popup_open(popup)) {
+                        player::refresh_devices(&player.state);
+                    }
                     ui.memory_mut(|m| m.toggle_popup(popup));
                 }
-                egui::popup::popup_below_widget(ui, popup, &resp, egui::PopupCloseBehavior::CloseOnClick, |ui| {
-                    ui.set_min_width(280.0);
-                    // "auto" sigue a la salida predeterminada; "pipewire" sería un duplicado.
-                    for d in st.devices.iter().filter(|d| d.name != "pipewire") {
-                        let sel = d.name == st.device;
-                        let txt = RichText::new(device_name(d)).size(13.0).color(if sel { TEXT } else { MUTED });
-                        if ui.selectable_label(sel, txt).clicked() {
-                            device = Some(d.name.clone());
-                        }
-                    }
-                });
+                // Hacia arriba: debajo de esta fila no queda ventana en el modo compacto.
+                egui::popup::popup_above_or_below_widget(
+                    ui,
+                    popup,
+                    &resp,
+                    egui::AboveOrBelow::Above,
+                    egui::PopupCloseBehavior::CloseOnClick,
+                    |ui| {
+                        ui.set_min_width(280.0);
+                        let devices = player.state.lock().unwrap().devices.clone();
+                        egui::ScrollArea::vertical().max_height(130.0).show(ui, |ui| {
+                            for d in &devices {
+                                let sel = d.name == st.device;
+                                let txt = RichText::new(device_name(d)).size(13.0).color(if sel { TEXT } else { MUTED });
+                                if ui.selectable_label(sel, txt).clicked() {
+                                    device = Some(d.name.clone());
+                                }
+                            }
+                        });
+                    },
+                );
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    let chevron = if self.expanded { Icon::ChevronUp } else { Icon::ChevronDown };
-                    let hint = if self.expanded { "Ocultar" } else { "Recientes y favoritos" };
-                    if ui::icon_button(ui, chevron, 26.0).on_hover_text(hint).clicked() {
-                        toggle = true;
+                    if !tiled {
+                        let chevron = if self.expanded { Icon::ChevronUp } else { Icon::ChevronDown };
+                        let hint = if self.expanded { "Ocultar" } else { "Recientes y favoritos" };
+                        if ui::icon_button(ui, chevron, 26.0).on_hover_text(hint).clicked() {
+                            toggle = true;
+                        }
+                        ui.add_space(4.0);
                     }
-                    ui.add_space(4.0);
                     let (r, p) = ui::bar(ui, (st.volume / 100.0) as f32, 64.0, &[]);
                     if r.dragged() || r.clicked() {
                         if let Some(p) = p {
@@ -504,7 +530,7 @@ impl eframe::App for App {
                 });
             });
 
-            if !self.expanded {
+            if !self.expanded && !tiled {
                 return;
             }
 

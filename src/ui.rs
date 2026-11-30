@@ -262,13 +262,15 @@ pub fn icon_at(ui: &mut Ui, rect: Rect, id: egui::Id, icon: Icon) -> Response {
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-/// Círculo claro con play/pausa oscuro.
-pub fn play_button(ui: &mut Ui, show_play: bool, size: f32) -> Response {
+/// Círculo claro con play/pausa oscuro; con `busy` (cargando) un spinner.
+pub fn play_button(ui: &mut Ui, show_play: bool, busy: bool, size: f32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     let fill = if resp.hovered() { Color32::WHITE } else { TEXT };
     ui.painter().circle_filled(rect.center(), size / 2.0, fill);
     let inner = rect.shrink(size * 0.33);
-    if show_play {
+    if busy {
+        egui::Spinner::new().size(size * 0.46).color(BG).paint_at(ui, rect.shrink(size * 0.27));
+    } else if show_play {
         paint_icon(ui.painter(), inner.translate(vec2(size * 0.03, 0.0)), Icon::Play, BG);
     } else {
         paint_icon(ui.painter(), inner, Icon::Pause, BG);

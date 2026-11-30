@@ -12,7 +12,15 @@ pub struct Track {
     pub thumb: Option<String>,
     /// Lo que se le pasa a mpv: una URL, o `ytdl://ytsearch1:...` para Spotify.
     pub target: String,
+    /// Stream de audio ya resuelto (JSON para spiiik.lua: url, título, capítulos,
+    /// cabeceras). Caduca en unas horas, por eso no se guarda en disco.
+    #[serde(skip)]
+    pub direct: Option<String>,
 }
+
+/// Audio de calidad media/alta y nada de vídeo: en YouTube suele ser Opus a
+/// ~130 kbps. Lo mismo que usa mpv (`--ytdl-format`) y spiiik.lua.
+pub const FORMAT: &str = "ba[abr<=192]/ba/b";
 
 /// Devuelve (nombre de la colección, pistas).
 pub fn resolve(url: &str) -> Result<(String, Vec<Track>), String> {
@@ -33,7 +41,7 @@ fn s(v: &Value) -> String {
 
 fn ytdlp(url: &str) -> Result<(String, Vec<Track>), String> {
     let out = Command::new("yt-dlp")
-        .args(["-J", "--flat-playlist", "--no-warnings", url])
+        .args(["-J", "--flat-playlist", "--no-warnings", "-f", FORMAT, url])
         .output()
         .map_err(|e| format!("No se pudo lanzar yt-dlp ({e}). ¿Está instalado?"))?;
     if !out.status.success() {
@@ -60,7 +68,7 @@ fn ytdlp(url: &str) -> Result<(String, Vec<Track>), String> {
             .iter()
             .filter_map(|e| {
                 let target = e["url"].as_str().or(e["webpage_url"].as_str())?.to_string();
-                Some(Track { title: s(&e["title"]), artist: artist(e), thumb: thumb(e), target })
+                Some(Track { title: s(&e["title"]), artist: artist(e), thumb: thumb(e), target, direct: None })
             })
             .collect(),
         None => vec![Track {
@@ -68,6 +76,17 @@ fn ytdlp(url: &str) -> Result<(String, Vec<Track>), String> {
             artist: artist(&v),
             thumb: thumb(&v),
             target: v["webpage_url"].as_str().unwrap_or(url).to_string(),
+            // yt-dlp ya ha sacado el stream: se lo pasamos a mpv para que no
+            // vuelva a extraerlo (unos 2 s menos al empezar).
+            direct: v["url"].is_string().then(|| {
+                serde_json::json!({
+                    "url": v["url"],
+                    "title": v["title"],
+                    "chapters": v["chapters"],
+                    "http_headers": v["http_headers"],
+                })
+                .to_string()
+            }),
         }],
     };
 
@@ -117,6 +136,7 @@ fn spotify(url: &str) -> Result<(String, Vec<Track>), String> {
         title,
         artist,
         thumb: cover.clone(),
+        direct: None,
     };
 
     let name = s(&e["name"]);

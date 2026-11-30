@@ -25,7 +25,10 @@ pub struct State {
     pub duration: f64,
     pub volume: f64,
     pub device: String,
+    /// Salidas para el menú: ya filtradas y con nombres cortos (ver `tidy_devices`).
     pub devices: Vec<Device>,
+    /// Lista tal cual la da mpv (alsa, pulse, pipewire, jack…).
+    pub raw_devices: Vec<Device>,
     pub error: Option<String>,
     /// Canciones en la cola de mpv.
     pub count: i64,
@@ -33,6 +36,10 @@ pub struct State {
     pub chapter: i64,
     /// Capítulos del archivo actual: (inicio en segundos, título).
     pub chapters: Vec<(f64, String)>,
+    /// Abriendo la canción (yt-dlp resolviendo, primer buffer) hasta que suena.
+    pub loading: bool,
+    /// Parada esperando datos (tras saltar o con la red lenta).
+    pub buffering: bool,
 }
 
 impl State {
@@ -135,6 +142,7 @@ impl Player {
             "playlist-count",
             "chapter",
             "chapter-list",
+            "paused-for-cache",
         ];
         for (i, p) in props.iter().enumerate() {
             player.send(json!(["observe_property", i + 1, p]));
@@ -173,8 +181,8 @@ fn spawn_mpv(path: &PathBuf, device: &str) -> Result<(Child, UnixStream), String
         "--no-video",
         "--no-terminal",
         "--audio-client-name=spiiik",
-        "--ytdl-format=bestaudio/best",
     ])
+    .arg(format!("--ytdl-format={}", crate::sources::FORMAT))
     .arg(format!("--input-ipc-server={}", path.display()));
     if !device.is_empty() {
         cmd.arg(format!("--audio-device={device}"));
@@ -220,10 +228,11 @@ fn handle_event(v: &Value, s: &mut State) {
                         })
                         .unwrap_or_default()
                 }
+                "paused-for-cache" => s.buffering = d.as_bool().unwrap_or(false),
                 "volume" => s.volume = d.as_f64().unwrap_or(100.0),
                 "audio-device" => s.device = d.as_str().unwrap_or("").to_string(),
                 "audio-device-list" => {
-                    s.devices = d
+                    s.raw_devices = d
                         .as_array()
                         .map(|a| {
                             a.iter()
@@ -233,20 +242,102 @@ fn handle_event(v: &Value, s: &mut State) {
                                 })
                                 .collect()
                         })
-                        .unwrap_or_default()
+                        .unwrap_or_default();
+                    s.devices = tidy_devices(&s.raw_devices);
                 }
                 _ => {}
             }
         }
-        Some("end-file") if v["reason"] == "error" => {
-            s.error = Some(format!(
-                "No se pudo reproducir: {}",
-                v["file_error"].as_str().unwrap_or("error desconocido")
-            ))
+        Some("start-file") => s.loading = true,
+        // playback-restart: ya suena (tras cargar o tras un salto).
+        Some("playback-restart") => s.loading = false,
+        Some("end-file") => {
+            s.loading = false;
+            if v["reason"] == "error" {
+                s.error = Some(format!(
+                    "No se pudo reproducir: {}",
+                    v["file_error"].as_str().unwrap_or("error desconocido")
+                ));
+            }
         }
         Some("file-loaded") => s.error = None,
         _ => {}
     }
+}
+
+/// Estado de cada salida según PipeWire (vía `pactl`): nombre del sink → disponible.
+/// Los HDMI sin pantalla conectada salen como "no disponible".
+fn sink_availability() -> std::collections::HashMap<String, bool> {
+    let out = Command::new("pactl")
+        .args(["-f", "json", "list", "sinks"])
+        .env("LC_ALL", "C")
+        .stderr(Stdio::null())
+        .output();
+    let Ok(out) = out else { return Default::default() };
+    let Ok(Value::Array(sinks)) = serde_json::from_slice::<Value>(&out.stdout) else { return Default::default() };
+    sinks
+        .iter()
+        .filter_map(|s| {
+            let name = s["name"].as_str()?.to_string();
+            let active = s["active_port"].as_str();
+            let port = s["ports"].as_array().and_then(|ps| ps.iter().find(|p| p["name"].as_str() == active));
+            let available = port.map_or(true, |p| p["availability"] != "not available");
+            Some((name, available))
+        })
+        .collect()
+}
+
+/// Nombre corto: "Core Ultra … HD Audio Speaker" → "Altavoces internos",
+/// "… HDMI / DisplayPort 1 Output (Stereo)" → "HDMI / DisplayPort 1", etc.
+fn short_name(sink: &str, desc: &str) -> String {
+    if sink.starts_with("bluez") {
+        return desc.to_string();
+    }
+    if let Some(i) = desc.find("HDMI") {
+        return desc[i..].replace(" Output", "").replace(" (Stereo)", "").trim().to_string();
+    }
+    let lower = desc.to_lowercase();
+    if lower.ends_with("speaker") {
+        return "Altavoces internos".into();
+    }
+    if lower.ends_with("headphones") {
+        return "Auriculares".into();
+    }
+    let mut d = desc.to_string();
+    for suffix in [" Estéreo analógico", " Analog Stereo", " Estéreo digital (IEC958)", " Digital Stereo (IEC958)"] {
+        if let Some(stripped) = d.strip_suffix(suffix) {
+            d = stripped.to_string();
+        }
+    }
+    d
+}
+
+/// mpv ofrece cada salida varias veces (pipewire, pulse, alsa con todas sus
+/// variantes surround…). Nos quedamos con "Predeterminada" y una entrada por
+/// sink de PipeWire, sin los que no están conectados, Bluetooth primero.
+fn tidy_devices(raw: &[Device]) -> Vec<Device> {
+    let prefix = if raw.iter().any(|d| d.name.starts_with("pipewire/")) { "pipewire/" } else { "pulse/" };
+    let avail = sink_availability();
+    let mut list: Vec<Device> = raw
+        .iter()
+        .filter_map(|d| {
+            let sink = d.name.strip_prefix(prefix)?;
+            if avail.get(sink) == Some(&false) {
+                return None;
+            }
+            Some(Device { name: d.name.clone(), desc: short_name(sink, &d.desc) })
+        })
+        .collect();
+    list.sort_by_key(|d| !d.name.contains("bluez"));
+    list.insert(0, Device { name: "auto".into(), desc: "Predeterminada".into() });
+    list
+}
+
+/// Vuelve a mirar qué salidas están disponibles (al abrir el menú).
+pub fn refresh_devices(state: &Mutex<State>) {
+    let raw = state.lock().unwrap().raw_devices.clone();
+    let devices = tidy_devices(&raw);
+    state.lock().unwrap().devices = devices;
 }
 
 impl Drop for Player {
