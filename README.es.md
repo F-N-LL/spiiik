@@ -15,9 +15,19 @@ Mini reproductor oscuro y minimalista: pegas una URL de YouTube o Spotify y suen
 
 Fedora: `sudo dnf install mpv yt-dlp` · Debian/Ubuntu: `sudo apt install mpv yt-dlp` (el `yt-dlp` de Ubuntu suele estar viejo; `pipx install yt-dlp` trae el actual) · Arch: `sudo pacman -S mpv yt-dlp`.
 
-## Instalar (binario)
+## Instalar
 
-Cada [release](https://github.com/F-N-LL/spiiik/releases/latest) trae un binario para Linux x86_64 (glibc 2.31 o posterior: Ubuntu 20.04+, Debian 11+, Fedora 33+…):
+Un solo comando lo instala todo (mpv, un yt-dlp al día, Deno para YouTube y spiiik; pide sudo para los paquetes):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/F-N-LL/spiiik/main/install.sh | bash
+```
+
+Funciona con dnf, apt, pacman y zypper. Vuelve a lanzarlo para actualizar; añadiendo `-s -- --uninstall` tras `bash` se quita spiiik (el historial se queda).
+
+### Instalación manual (binario)
+
+Cada [release](https://github.com/F-N-LL/spiiik/releases/latest) trae un binario para Linux x86_64 (Ubuntu 22.04+, Debian 12+, Fedora, Arch…: glibc 2.31+ y mpv 0.34+):
 
 ```bash
 curl -L https://github.com/F-N-LL/spiiik/releases/latest/download/spiiik-x86_64-linux.tar.gz | tar -xz

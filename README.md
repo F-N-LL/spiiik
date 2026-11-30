@@ -35,9 +35,19 @@ No browser tab, no Spotify account. Under the hood it's [mpv](https://mpv.io) an
 
 Fedora: `sudo dnf install mpv yt-dlp` · Debian/Ubuntu: `sudo apt install mpv yt-dlp` (Ubuntu's `yt-dlp` package is often too old for YouTube; `pipx install yt-dlp` gets the current one) · Arch: `sudo pacman -S mpv yt-dlp`.
 
-## Install (prebuilt binary)
+## Install
 
-A binary for x86_64 Linux (glibc 2.31 or newer: Ubuntu 20.04+, Debian 11+, Fedora 33+…) is attached to each [release](https://github.com/F-N-LL/spiiik/releases/latest):
+One command installs everything (mpv, an up-to-date yt-dlp, Deno for YouTube, and spiiik itself; asks for sudo for the packages):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/F-N-LL/spiiik/main/install.sh | bash
+```
+
+It supports dnf, apt, pacman and zypper. Run it again to update; adding `-s -- --uninstall` after `bash` removes spiiik (your history stays).
+
+### Manual install (prebuilt binary)
+
+A binary for x86_64 Linux (Ubuntu 22.04+, Debian 12+, Fedora, Arch… anything with glibc 2.31+ and mpv 0.34+) is attached to each [release](https://github.com/F-N-LL/spiiik/releases/latest):
 
 ```bash
 curl -L https://github.com/F-N-LL/spiiik/releases/latest/download/spiiik-x86_64-linux.tar.gz | tar -xz

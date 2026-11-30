@@ -205,7 +205,7 @@ fn spawn_mpv(path: &PathBuf, device: &str) -> Result<(Child, UnixStream), String
     let script = runtime_dir().join("spiiik.lua");
     let _ = std::fs::write(&script, include_str!("spiiik.lua"));
     cmd.args(["--resume-playback=yes", "--watch-later-options=start"])
-        .arg(format!("--watch-later-dir={}", watch_later_dir().display()))
+        .arg(format!("--watch-later-directory={}", watch_later_dir().display()))
         .arg(format!("--script={}", script.display()));
     // Grupo de procesos propio: si se cierra la terminal o la ventana, mpv sigue.
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
