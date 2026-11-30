@@ -13,6 +13,21 @@ No browser tab, no Spotify account. Under the hood it's [mpv](https://mpv.io) an
   <br><sub>Content shown: Blender Foundation open movies (CC BY).</sub>
 </p>
 
+## At a glance
+
+```mermaid
+flowchart TD
+  LINK["YouTube or Spotify link"] --> SRC["sources.rs"]
+  SRC -->|"YouTube and other sites"| YT["yt-dlp<br/>audio stream, title, chapters"]
+  SRC -->|"Spotify"| SP["Spotify public page<br/>title, artist, cover"]
+  SP -->|"search the song"| YT
+  YT --> MPV["mpv + spiiik.lua<br/>plays on the chosen output"]
+  MPV --> OUT["Bluetooth speaker<br/>or any audio output"]
+  UI["egui window<br/>controls, Recent, Favourites, Queue"] <-->|"IPC socket"| MPV
+  UI --> LIB[("library<br/>history, favourites, positions")]
+  WB["spiiik --waybar<br/>play/pause button"] <-->|"IPC socket"| MPV
+```
+
 ## Features
 
 - **Per-app audio output.** Pick the output inside spiiik; only spiiik's sound goes there. The choice is remembered.

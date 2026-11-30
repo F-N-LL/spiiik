@@ -9,6 +9,21 @@ Mini reproductor oscuro y minimalista: pegas una URL de YouTube o Spotify y suen
   <br><sub>Contenido de la captura: películas abiertas de la Blender Foundation (CC BY).</sub>
 </p>
 
+## De un vistazo
+
+```mermaid
+flowchart TD
+  LINK["Enlace de YouTube o Spotify"] --> SRC["sources.rs"]
+  SRC -->|"YouTube y otras webs"| YT["yt-dlp<br/>audio, título, capítulos"]
+  SRC -->|"Spotify"| SP["Página pública de Spotify<br/>título, artista, portada"]
+  SP -->|"busca la canción"| YT
+  YT --> MPV["mpv + spiiik.lua<br/>suena en la salida elegida"]
+  MPV --> OUT["Altavoz Bluetooth<br/>o cualquier salida"]
+  UI["Ventana egui<br/>controles, Recientes, Favoritos, Cola"] <-->|"socket IPC"| MPV
+  UI --> LIB[("Biblioteca<br/>historial, favoritos, posiciones")]
+  WB["spiiik --waybar<br/>botón play/pausa"] <-->|"socket IPC"| MPV
+```
+
 ## Requisitos
 
 `mpv` y `yt-dlp` (mantenlo al día: YouTube cambia a menudo).
