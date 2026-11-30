@@ -23,7 +23,7 @@ const COMPACT_H: f32 = 202.0;
 const EXPANDED_H: f32 = 580.0;
 
 /// (añadir a la cola, url, resultado)
-type Resolved = (bool, String, Result<(String, Vec<Track>), String>);
+type Resolved = (bool, String, Result<sources::Resolved, String>);
 
 fn gui_pid_file() -> PathBuf {
     player::runtime_dir().join("gui.pid")
@@ -228,13 +228,13 @@ impl App {
         });
     }
 
-    fn on_resolved(&mut self, ctx: &egui::Context, append: bool, url: String, res: Result<(String, Vec<Track>), String>) {
+    fn on_resolved(&mut self, ctx: &egui::Context, append: bool, url: String, res: Result<sources::Resolved, String>) {
         self.loading = false;
         let Ok(player) = &self.player else { return };
         match res {
             Err(e) => self.set_status(ctx, e, true),
-            Ok((name, tracks)) => {
-                self.library.touch(Entry::new(&url, &name, &tracks));
+            Ok(sources::Resolved { name, cover, tracks }) => {
+                self.library.touch(Entry::new(&url, &name, cover.as_deref(), &tracks));
                 let append = append && !self.tracks.is_empty();
                 load(player, &tracks, append);
                 if append {

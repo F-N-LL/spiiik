@@ -22,8 +22,15 @@ pub struct Track {
 /// ~130 kbps. Lo mismo que usa mpv (`--ytdl-format`) y spiiik.lua.
 pub const FORMAT: &str = "ba[abr<=192]/ba/b";
 
-/// Devuelve (nombre de la colección, pistas).
-pub fn resolve(url: &str) -> Result<(String, Vec<Track>), String> {
+/// Lo que sale de una URL: nombre y portada de la colección (si es un álbum o
+/// una playlist) y sus pistas.
+pub struct Resolved {
+    pub name: String,
+    pub cover: Option<String>,
+    pub tracks: Vec<Track>,
+}
+
+pub fn resolve(url: &str) -> Result<Resolved, String> {
     let url = url.trim();
     if url.is_empty() {
         return Err("Pega una URL primero".into());
@@ -39,7 +46,7 @@ fn s(v: &Value) -> String {
     v.as_str().unwrap_or("").replace('\u{a0}', " ")
 }
 
-fn ytdlp(url: &str) -> Result<(String, Vec<Track>), String> {
+fn ytdlp(url: &str) -> Result<Resolved, String> {
     let out = Command::new("yt-dlp")
         .args(["-J", "--flat-playlist", "--no-warnings", "-f", FORMAT, url])
         .output()
@@ -94,13 +101,13 @@ fn ytdlp(url: &str) -> Result<(String, Vec<Track>), String> {
         return Err("No se encontró nada que reproducir".into());
     }
     let name = if v["entries"].is_array() { s(&v["title"]) } else { String::new() };
-    Ok((name, tracks))
+    Ok(Resolved { name, cover: None, tracks })
 }
 
 /// Spotify no deja reproducir su audio sin Premium, así que leemos los datos
 /// públicos de su página "embed" (título, artista, portada) y buscamos cada
 /// canción en YouTube.
-fn spotify(url: &str) -> Result<(String, Vec<Track>), String> {
+fn spotify(url: &str) -> Result<Resolved, String> {
     let (kind, id) = ["track", "album", "playlist"]
         .iter()
         .find_map(|k| {
@@ -131,27 +138,34 @@ fn spotify(url: &str) -> Result<(String, Vec<Track>), String> {
             .and_then(|x| x["url"].as_str())
             .map(String::from)
     });
-    let make = |title: String, artist: String| Track {
+    // En un álbum todas las canciones llevan su portada. En una playlist cada
+    // canción es de un álbum distinto, pero la página no trae esas portadas:
+    // se piden luego, al pintar la miniatura (ver thumbs.rs, oEmbed).
+    let make = |title: String, artist: String, uri: Option<&str>| Track {
         target: format!("ytdl://ytsearch1:{artist} - {title}"),
         title,
         artist,
-        thumb: cover.clone(),
+        thumb: match (kind, uri) {
+            ("playlist", Some(uri)) => Some(format!("https://open.spotify.com/oembed?url={uri}")),
+            _ => cover.clone(),
+        },
         direct: None,
     };
 
     let name = s(&e["name"]);
     let tracks: Vec<Track> = match e["trackList"].as_array() {
-        Some(list) => list.iter().map(|t| make(s(&t["title"]), s(&t["subtitle"]))).collect(),
+        Some(list) => list.iter().map(|t| make(s(&t["title"]), s(&t["subtitle"]), t["uri"].as_str())).collect(),
         None => {
             let artist = e["artists"]
                 .as_array()
                 .map(|a| a.iter().filter_map(|x| x["name"].as_str()).collect::<Vec<_>>().join(", "))
                 .unwrap_or_default();
-            vec![make(name.clone(), artist)]
+            vec![make(name.clone(), artist, None)]
         }
     };
     if tracks.is_empty() {
         return Err("Esa URL de Spotify no tiene canciones".into());
     }
-    Ok((if kind == "track" { String::new() } else { name }, tracks))
+    let name = if kind == "track" { String::new() } else { name };
+    Ok(Resolved { name, cover, tracks })
 }

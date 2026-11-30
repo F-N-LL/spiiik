@@ -21,7 +21,8 @@ pub struct Entry {
 }
 
 impl Entry {
-    pub fn new(url: &str, collection: &str, tracks: &[Track]) -> Self {
+    /// `cover`: portada del álbum o playlist; si no hay, la de la primera pista.
+    pub fn new(url: &str, collection: &str, cover: Option<&str>, tracks: &[Track]) -> Self {
         let first = &tracks[0];
         let (title, subtitle) = if tracks.len() > 1 {
             let name = if collection.is_empty() { first.title.clone() } else { collection.to_string() };
@@ -33,7 +34,7 @@ impl Entry {
             url: url.trim().to_string(),
             title,
             subtitle,
-            thumb: first.thumb.clone(),
+            thumb: cover.map(String::from).or_else(|| first.thumb.clone()),
             fav: false,
             tracks: tracks.to_vec(),
         }

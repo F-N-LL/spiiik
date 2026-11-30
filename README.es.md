@@ -5,7 +5,7 @@
 Mini reproductor oscuro y minimalista: pegas una URL de YouTube o Spotify y suena por la salida que elijas (p. ej. el altavoz BT), mientras el resto del sistema sigue por los altavoces normales.
 
 <p align="center">
-  <img src="docs/screenshot.png" width="332" alt="spiiik reproduciendo Big Buck Bunny, con Recientes desplegado">
+  <img src="docs/screenshot.png" width="300" alt="spiiik como columna estrecha de niri, reproduciendo Big Buck Bunny con Recientes">
   <br><sub>Contenido de la captura: películas abiertas de la Blender Foundation (CC BY).</sub>
 </p>
 

@@ -9,7 +9,7 @@ No browser tab, no Spotify account. Under the hood it's [mpv](https://mpv.io) an
 > The interface is in Spanish.
 
 <p align="center">
-  <img src="docs/screenshot.png" width="332" alt="spiiik playing Big Buck Bunny, with the Recent drawer open">
+  <img src="docs/screenshot.png" width="300" alt="spiiik as a narrow niri column, playing Big Buck Bunny with the Recent list">
   <br><sub>Content shown: Blender Foundation open movies (CC BY).</sub>
 </p>
 

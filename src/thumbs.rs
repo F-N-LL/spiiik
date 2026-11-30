@@ -52,6 +52,15 @@ impl Thumbs {
 }
 
 fn fetch(url: &str) -> Option<egui::ColorImage> {
+    // Canciones de playlists de Spotify: la portada de su álbum sale del oEmbed.
+    let oembed;
+    let url = if url.starts_with("https://open.spotify.com/oembed") {
+        let v: serde_json::Value = serde_json::from_str(&ureq::get(url).call().ok()?.into_string().ok()?).ok()?;
+        oembed = v["thumbnail_url"].as_str()?.to_string();
+        oembed.as_str()
+    } else {
+        url
+    };
     let mut buf = Vec::new();
     ureq::get(url)
         .call()
