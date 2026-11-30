@@ -306,9 +306,13 @@ impl eframe::App for App {
         // tamaño: el historial se ve siempre y sobra el botón de desplegar.
         let tiled = ctx.screen_rect().height() > EXPANDED_H + 20.0;
         egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
-            // Arrastrar desde cualquier hueco mueve la ventana (no hay barra de título).
-            let bg = ui.interact(ctx.screen_rect(), ui.id().with("drag"), Sense::drag());
-            if bg.drag_started() {
+            // Arrastrar desde un hueco mueve la ventana (no hay barra de título).
+            // Con Sense::click_and_drag el arrastre solo empieza tras mover el
+            // ratón unos píxeles; con solo `drag` empezaba al pulsar, también
+            // sobre los botones, y el compositor se quedaba el clic (⏭ "no iba").
+            // En mosaico no hace falta: la columna se mueve con el compositor.
+            let bg = ui.interact(ctx.screen_rect(), ui.id().with("drag"), Sense::click_and_drag());
+            if bg.drag_started() && !tiled {
                 ctx.send_viewport_cmd(ViewportCommand::StartDrag);
             }
 

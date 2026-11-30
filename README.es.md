@@ -55,7 +55,7 @@ Estilo: `#custom-spiiik { font-family: "Font Awesome 6 Free"; font-weight: 900; 
 
 Otros comandos: `spiiik --next`, `spiiik --prev` (capítulo o canción, igual que los botones).
 
-La sesión en curso (socket de mpv, cola, pid de la ventana) vive en `$XDG_RUNTIME_DIR/spiiik/`.
+La sesión en curso (socket de mpv, cola, pid de la ventana y `mpv.log`, útil para reportar fallos) vive en `$XDG_RUNTIME_DIR/spiiik/`.
 
 Historial y favoritos: `~/.config/spiiik/library.json` (una entrada por URL pegada, con sus pistas, así que volver a reproducirla es instantáneo).
 

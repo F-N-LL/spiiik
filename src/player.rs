@@ -181,7 +181,21 @@ fn spawn_mpv(path: &PathBuf, device: &str) -> Result<(Child, UnixStream), String
         "--no-video",
         "--no-terminal",
         "--audio-client-name=spiiik",
+        // Misma salida para todas las canciones (Opus 48 kHz o AAC 44,1 kHz):
+        // así mpv no cierra y reabre el audio al cambiar, que en Bluetooth suena a corte.
+        "--audio-samplerate=48000",
+        "--audio-format=floatp",
+        // Empezar con 1 s de audio ya descargado en vez de con lo justo.
+        "--cache-pause-initial=yes",
+        "--cache-pause-wait=1",
+        // Ir descargando 30 s por delante en vez de la canción entera de golpe:
+        // en chips WiFi+Bluetooth combinados, las ráfagas de descarga al
+        // empezar cada canción cortan el audio del altavoz Bluetooth.
+        "--cache-secs=30",
+        "--demuxer-readahead-secs=30",
     ])
+    // Registro de esta sesión de mpv, para diagnosticar cortes y saltos.
+    .arg(format!("--log-file={}", runtime_dir().join("mpv.log").display()))
     .arg(format!("--ytdl-format={}", crate::sources::FORMAT))
     .arg(format!("--input-ipc-server={}", path.display()));
     if !device.is_empty() {

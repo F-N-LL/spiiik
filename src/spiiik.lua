@@ -92,18 +92,23 @@ mp.register_script_message("spiiik-next", go_next)
 mp.register_script_message("spiiik-prev", go_prev)
 
 ---------------------------------------------------------------- carga rápida
--- Sacar el stream de YouTube con yt-dlp cuesta ~2 s; abrirlo después, ~0,2 s.
+-- Sacar el stream de YouTube con yt-dlp cuesta ~2 s; abrirlo después, ~0,1 s.
 -- Así que: (1) si la ventana ya lo resolvió (vídeo suelto) nos lo pasa con
 -- `spiiik-direct` y mpv no vuelve a llamar a yt-dlp; (2) mientras suena una
 -- canción se resuelven las dos siguientes, y saltar a ellas es instantáneo.
+-- La precarga espera a que la canción lleve unos segundos sonando y va de una
+-- en una con prioridad baja, para no competir con el audio al empezar.
 -- Si algo falla, el ytdl_hook de mpv se encarga como siempre.
 
 local utils = require("mp.utils")
+
+local PREFETCH_DELAY = 2 -- segundos de reproducción antes de precargar
 
 local direct = {}  -- ruta en la cola -> {url, title, chapters, headers}
 local pending = {} -- ruta -> funciones a llamar cuando termine yt-dlp
 local chapters_next = nil
 local used = nil -- ruta abierta con un stream de la caché
+local prefetch_timer = nil
 
 local function parse(json)
     local v = utils.parse_json(json or "")
@@ -133,7 +138,8 @@ local function ytdl_target(path)
     end
 end
 
-local function resolve(path, done)
+-- `background`: precarga, con prioridad baja (nice).
+local function resolve(path, done, background)
     if pending[path] then
         if done then
             table.insert(pending[path], done)
@@ -148,10 +154,15 @@ local function resolve(path, done)
         return
     end
     pending[path] = { done }
+    local args = { "yt-dlp", "-j", "--no-warnings", "--no-playlist",
+                   "-f", mp.get_property("ytdl-format", "ba/b"), target }
+    if background then
+        table.insert(args, 1, "nice")
+        table.insert(args, 2, "-n15")
+    end
     mp.command_native_async({
         name = "subprocess",
-        args = { "yt-dlp", "-j", "--no-warnings", "--no-playlist",
-                 "-f", mp.get_property("ytdl-format", "ba/b"), target },
+        args = args,
         capture_stdout = true,
         capture_stderr = true,
         playback_only = false,
@@ -171,16 +182,27 @@ mp.register_script_message("spiiik-direct", function(path, json)
     direct[path] = parse(json)
 end)
 
+-- Resuelve las dos siguientes de la cola, de una en una.
 local function prefetch()
     local pos = mp.get_property_number("playlist-pos", -1)
     local count = mp.get_property_number("playlist-count", 0)
     for i = math.max(pos, 0) + 1, math.min(pos + 2, count - 1) do
         local path = mp.get_property("playlist/" .. i .. "/filename")
         local info = path and direct[path]
-        if path and not (info and fresh(info)) then
-            resolve(path)
+        if path and ytdl_target(path) and not (info and fresh(info)) then
+            if not pending[path] then
+                resolve(path, prefetch, true)
+            end
+            return
         end
     end
+end
+
+local function prefetch_later()
+    if prefetch_timer then
+        prefetch_timer:kill()
+    end
+    prefetch_timer = mp.add_timeout(PREFETCH_DELAY, prefetch)
 end
 
 local function use(path, info)
@@ -196,15 +218,21 @@ local function use(path, info)
         end
         mp.set_property_native("file-local-options/http-header-fields", fields)
     end
-    chapters_next = info.chapters
+    -- Los capítulos solo para vídeos pegados (mixes, álbumes en un vídeo). En
+    -- búsquedas (Spotify) suelen ser "intro/estribillo" y ⏭ debe cambiar de canción.
+    if not path:find("^ytdl://") then
+        chapters_next = info.chapters
+    end
 end
 
 -- Antes que ytdl_hook (prioridad 10).
 mp.add_hook("on_load", 9, function(hook)
     chapters_next = nil
     used = nil
+    if prefetch_timer then
+        prefetch_timer:kill()
+    end
     local path = mp.get_property("path", "")
-    prefetch()
     local info = direct[path]
     if info and fresh(info) then
         return use(path, info)
@@ -213,13 +241,32 @@ mp.add_hook("on_load", 9, function(hook)
         return
     end
     -- La resolvemos nosotros (o esperamos a la precarga que ya está en marcha).
+    -- Si mientras tanto se pide otra canción, se deja de esperar en el acto.
     hook:defer()
-    resolve(path, function()
-        local got = direct[path]
-        if got then
-            use(path, got)
+    local pos = mp.get_property_number("playlist-pos")
+    local finished = false
+    local watch
+    local function finish()
+        if not finished then
+            finished = true
+            mp.unobserve_property(watch)
+            hook:cont()
         end
-        hook:cont()
+    end
+    watch = function(_, now)
+        if now ~= pos then
+            finish()
+        end
+    end
+    mp.observe_property("playlist-pos", "number", watch)
+    resolve(path, function()
+        if not finished then
+            local got = direct[path]
+            if got then
+                use(path, got)
+            end
+            finish()
+        end
     end)
 end)
 
@@ -231,10 +278,13 @@ mp.add_hook("on_preloaded", 50, function()
     chapters_next = nil
 end)
 
--- Al añadir canciones a la cola, preparar las siguientes.
+-- Ya suena: precargar las siguientes dentro de unos segundos.
+mp.register_event("file-loaded", prefetch_later)
+
+-- Al añadir canciones a la cola, lo mismo.
 mp.observe_property("playlist-count", "number", function()
     if mp.get_property_number("playlist-pos", -1) >= 0 then
-        prefetch()
+        prefetch_later()
     end
 end)
 

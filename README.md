@@ -142,7 +142,7 @@ Files:
 | `~/.config/spiiik/library.json` | History and favourites |
 | `~/.config/spiiik/device` | Chosen audio output |
 | `~/.local/state/spiiik/watch_later/` | Saved positions |
-| `$XDG_RUNTIME_DIR/spiiik/` | Current session: mpv socket, queue, window pid |
+| `$XDG_RUNTIME_DIR/spiiik/` | Current session: mpv socket, queue, window pid, `mpv.log` (useful when reporting a bug) |
 
 ## License
 
