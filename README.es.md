@@ -9,15 +9,29 @@ Mini reproductor oscuro y minimalista: pegas una URL de YouTube o Spotify y suen
   <br><sub>Contenido de la captura: películas abiertas de la Blender Foundation (CC BY).</sub>
 </p>
 
-## Requisitos (Fedora)
+## Requisitos
+
+`mpv` y `yt-dlp` (mantenlo al día: YouTube cambia a menudo).
+
+Fedora: `sudo dnf install mpv yt-dlp` · Debian/Ubuntu: `sudo apt install mpv yt-dlp` (el `yt-dlp` de Ubuntu suele estar viejo; `pipx install yt-dlp` trae el actual) · Arch: `sudo pacman -S mpv yt-dlp`.
+
+## Instalar (binario)
+
+Cada [release](https://github.com/F-N-LL/spiiik/releases/latest) trae un binario para Linux x86_64 (glibc 2.31 o posterior: Ubuntu 20.04+, Debian 11+, Fedora 33+…):
 
 ```bash
-sudo dnf install cargo gcc mpv yt-dlp
+curl -L https://github.com/F-N-LL/spiiik/releases/latest/download/spiiik-x86_64-linux.tar.gz | tar -xz
+install -Dm755 spiiik ~/.local/bin/spiiik
+spiiik
 ```
 
-## Compilar e instalar
+## Compilar desde el código
+
+Hace falta Rust (`cargo`) y un enlazador de C (Fedora: `sudo dnf install cargo gcc`).
 
 ```bash
+git clone https://github.com/F-N-LL/spiiik.git
+cd spiiik
 cargo build --release && install -Dm755 target/release/spiiik ~/.local/bin/spiiik
 ```
 

@@ -29,18 +29,25 @@ No browser tab, no Spotify account. Under the hood it's [mpv](https://mpv.io) an
 ## Requirements
 
 - Linux (Wayland or X11). Developed and tested on Fedora with the [niri](https://github.com/YaLTeR/niri) compositor.
-- Rust toolchain (`cargo`) and a C compiler/linker.
 - `mpv` built with Lua support (the standard packages are).
 - `yt-dlp`. Keep it up to date: YouTube changes often.
 - `fontconfig` (`fc-list`). Optional fonts: Adwaita Sans (main font) and Noto Sans Symbols / Noto Emoji / Noto Sans CJK for symbols, emoji and CJK titles.
 
-Fedora:
+Fedora: `sudo dnf install mpv yt-dlp` · Debian/Ubuntu: `sudo apt install mpv yt-dlp` (Ubuntu's `yt-dlp` package is often too old for YouTube; `pipx install yt-dlp` gets the current one) · Arch: `sudo pacman -S mpv yt-dlp`.
+
+## Install (prebuilt binary)
+
+A binary for x86_64 Linux (glibc 2.31 or newer: Ubuntu 20.04+, Debian 11+, Fedora 33+…) is attached to each [release](https://github.com/F-N-LL/spiiik/releases/latest):
 
 ```bash
-sudo dnf install cargo gcc mpv yt-dlp
+curl -L https://github.com/F-N-LL/spiiik/releases/latest/download/spiiik-x86_64-linux.tar.gz | tar -xz
+install -Dm755 spiiik ~/.local/bin/spiiik
+spiiik
 ```
 
-## Build and install
+## Build from source
+
+Needs a Rust toolchain (`cargo`) and a C linker (Fedora: `sudo dnf install cargo gcc`).
 
 ```bash
 git clone https://github.com/F-N-LL/spiiik.git
