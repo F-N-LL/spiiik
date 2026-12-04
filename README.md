@@ -23,7 +23,7 @@ flowchart TD
   SP -->|"search the song"| YT
   YT --> MPV["mpv + spiiik.lua<br/>plays on the chosen output"]
   MPV --> OUT["Bluetooth speaker<br/>or any audio output"]
-  UI["egui window<br/>controls, Recent, Favourites, Queue"] <-->|"IPC socket"| MPV
+  UI["egui window<br/>controls, Recent, History, Favourites, Queue"] <-->|"IPC socket"| MPV
   UI --> LIB[("library<br/>history, favourites, positions")]
   WB["spiiik --waybar<br/>play/pause button"] <-->|"IPC socket"| MPV
 ```
@@ -32,8 +32,9 @@ flowchart TD
 
 - **Per-app audio output.** Pick the output inside spiiik; only spiiik's sound goes there. The choice is remembered.
 - **YouTube and Spotify.** Videos and playlists from YouTube (and any site yt-dlp supports). Spotify tracks, albums and playlists work without an account: spiiik reads the title, artist and cover from Spotify's public page and plays each song from YouTube.
-- **Compact window.** Opens at 380×202 with cover, title, controls, progress and volume. A drawer below expands it to show **Recent**, **Favourites** and **Queue**. Tiled at full height (e.g. as a narrow niri column), the lists are always shown.
-- **History and favourites.** Every link you paste is saved with its tracks, so replaying it is instant. Heart anything to keep it in Favourites.
+- **Compact window.** Opens at 380×202 with cover, title, controls, progress and volume. A drawer below expands it to show **Recent**, **History**, **Favourites** and **Queue**. Tiled at full height (e.g. as a narrow niri column), the lists are always shown.
+- **Recent and favourites.** Every link you paste is saved with its tracks, so replaying it is instant. Heart anything to keep it in Favourites.
+- **History.** Every song you actually listen to (at least 10 s, skips don't count) is listed newest first with when you heard it, also while the window is minimized. Click one to hear it again.
 - **Minimize to the background.** The music keeps playing with the window closed; reopen spiiik (or click the Waybar button) and the queue comes back where it was.
 - **Remembers where you left off.** Pausing or closing saves the song's position; play it again later and it continues from there. Skipping doesn't save anything, and songs that finish start from the beginning next time.
 - **Hover the progress bar** to see the time you'd jump to (and its chapter).
@@ -102,7 +103,7 @@ StartupWMClass=spiiik
 | Add to the queue | **+** inside the URL field |
 | Choose the audio output | Output name, bottom left |
 | Favourite what's playing | **♡** |
-| Recent / Favourites / Queue | **⌄**, bottom right. Click an entry to play it, right-click to remove it from history |
+| Recent / History / Favourites / Queue | **⌄**, bottom right. Click an entry to play it, right-click to remove it from the list |
 | Previous / next | **⏮ ⏭**: by chapter if the video has chapters, otherwise by song. ⏮ after 3 s restarts the chapter or song; ⏭ is dimmed when there's nothing after |
 | Jump to a time | Click or drag the progress bar |
 | Minimize (keeps playing) | **—** or **Esc** |
@@ -165,13 +166,14 @@ The window has no title bar. If you prefer it floating, small in a corner, use `
 - The window is a client of an **mpv** process that it starts with `--idle` and talks to over mpv's JSON IPC socket. mpv runs in its own process group, which is why it keeps playing after the window closes; the next window reconnects to the same socket.
 - Links are resolved with **yt-dlp** (`-J --flat-playlist`). For **Spotify**, spiiik reads the metadata embedded in Spotify's public embed page and queues `ytdl://ytsearch1:<artist> - <title>` for each track, so occasionally it may pick a different version of a song.
 - **Fast starts.** Resolving a YouTube stream with yt-dlp takes ~2 s, opening it ~0.2 s. For a single video, the stream yt-dlp already found while reading the link is handed to mpv, so it isn't extracted twice; while a song plays, the next two are resolved in the background, so skipping is near-instant. Audio only, medium/high quality (`ba[abr<=192]`, usually Opus ~130 kbps).
+- The **History** is written by the same Lua script: once a song has played for 10 s it appends a line to `$XDG_RUNTIME_DIR/spiiik/played.log`, which the window moves into `library.json` (so songs heard while minimized count too).
 - Positions use mpv's *watch later* (position only) driven by a small Lua script (`src/spiiik.lua`).
 
 Files:
 
 | Path | Contents |
 |---|---|
-| `~/.config/spiiik/library.json` | History and favourites |
+| `~/.config/spiiik/library.json` | Recent links, favourites and the history of songs heard |
 | `~/.config/spiiik/device` | Chosen audio output |
 | `~/.local/state/spiiik/watch_later/` | Saved positions |
 | `$XDG_RUNTIME_DIR/spiiik/` | Current session: mpv socket, queue, window pid, `mpv.log` (useful when reporting a bug) |

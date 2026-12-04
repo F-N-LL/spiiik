@@ -7,6 +7,8 @@ use std::path::PathBuf;
 
 /// Cuántas entradas no favoritas se guardan como máximo.
 const MAX_RECENT: usize = 60;
+/// Cuántas canciones guarda el historial.
+const MAX_HISTORY: usize = 300;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Entry {
@@ -76,9 +78,20 @@ impl Session {
     }
 }
 
+/// Una canción escuchada (al menos unos segundos) y cuándo, en segundos Unix.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Played {
+    pub track: Track,
+    pub at: u64,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 pub struct Library {
+    /// URLs pegadas (Recientes y Favoritos).
     pub entries: Vec<Entry>,
+    /// Canciones escuchadas, la última primero, sin repetir.
+    #[serde(default)]
+    pub history: Vec<Played>,
 }
 
 pub fn config_dir() -> PathBuf {
@@ -137,6 +150,33 @@ impl Library {
 
     pub fn remove(&mut self, url: &str) {
         self.entries.retain(|e| e.url != url);
+        self.save();
+    }
+
+    /// Busca una pista por lo que se le pasa a mpv en lo ya guardado.
+    pub fn find_track(&self, target: &str) -> Option<&Track> {
+        self.history
+            .iter()
+            .map(|p| &p.track)
+            .chain(self.entries.iter().flat_map(|e| &e.tracks))
+            .find(|t| t.target == target)
+    }
+
+    /// Apunta canciones escuchadas (en orden) y guarda una vez.
+    pub fn add_played(&mut self, played: Vec<Played>) {
+        if played.is_empty() {
+            return;
+        }
+        for p in played {
+            self.history.retain(|h| h.track.target != p.track.target);
+            self.history.insert(0, p);
+        }
+        self.history.truncate(MAX_HISTORY);
+        self.save();
+    }
+
+    pub fn forget_played(&mut self, target: &str) {
+        self.history.retain(|h| h.track.target != target);
         self.save();
     }
 

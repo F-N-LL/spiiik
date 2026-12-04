@@ -19,7 +19,7 @@ flowchart TD
   SP -->|"busca la canción"| YT
   YT --> MPV["mpv + spiiik.lua<br/>suena en la salida elegida"]
   MPV --> OUT["Altavoz Bluetooth<br/>o cualquier salida"]
-  UI["Ventana egui<br/>controles, Recientes, Favoritos, Cola"] <-->|"socket IPC"| MPV
+  UI["Ventana egui<br/>controles, Recientes, Historial, Favoritos, Cola"] <-->|"socket IPC"| MPV
   UI --> LIB[("Biblioteca<br/>historial, favoritos, posiciones")]
   WB["spiiik --waybar<br/>botón play/pausa"] <-->|"socket IPC"| MPV
 ```
@@ -65,7 +65,8 @@ cargo build --release && install -Dm755 target/release/spiiik ~/.local/bin/spiii
 - Pega la URL y pulsa Enter (reproduce ya) o **+** (añade a la cola).
 - **Salida** (abajo a la izquierda): elige el altavoz BT. Se recuerda en `~/.config/spiiik/device`.
 - **♡**: marca como favorita la URL que está sonando.
-- **⌄**: despliega *Recientes*, *Favoritos* y *Cola*. Clic en una entrada para reproducirla; clic derecho para quitarla del historial.
+- **⌄**: despliega *Recientes* (los enlaces que pegas), *Historial*, *Favoritos* y *Cola*. Clic en una entrada para reproducirla; clic derecho para quitarla de la lista.
+- **Historial**: cada canción que escuchas al menos 10 s (las que saltas antes no cuentan), la última arriba y con cuándo la oíste, también con la ventana minimizada. Clic para volver a escucharla.
 - Pasa el ratón por la barra de progreso para ver a qué minuto (y capítulo) saltarías.
 - **⏮ ⏭**: si el vídeo tiene capítulos (mixes, álbumes enteros) saltan entre capítulos; si no, entre canciones. ⏮ con más de 3 s reproducidos vuelve al principio del capítulo o canción; ⏭ se apaga si no hay nada después. El capítulo actual se ve bajo el título y como cortes en la barra.
 - Recuerda por dónde ibas en cada canción: se guarda **solo al pausar o al cerrar** spiiik (saltar de canción no guarda nada). Al volver a ponerla sigue desde ahí; si la canción termina, la próxima vez empieza desde el principio. Las posiciones están en `~/.local/state/spiiik/watch_later/`.
@@ -96,7 +97,7 @@ Otros comandos: `spiiik --next`, `spiiik --prev` (capítulo o canción, igual qu
 
 La sesión en curso (socket de mpv, cola, pid de la ventana y `mpv.log`, útil para reportar fallos) vive en `$XDG_RUNTIME_DIR/spiiik/`.
 
-Historial y favoritos: `~/.config/spiiik/library.json` (una entrada por URL pegada, con sus pistas, así que volver a reproducirla es instantáneo).
+Recientes, favoritos e historial: `~/.config/spiiik/library.json` (una entrada por URL pegada, con sus pistas, así que volver a reproducirla es instantáneo, y las canciones escuchadas).
 
 ## Fuentes
 

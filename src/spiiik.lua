@@ -296,3 +296,39 @@ mp.register_event("end-file", function(e)
     end
     used = nil
 end)
+
+-- ---------------------------------------------------------------- historial
+-- Cada canción que suena al menos HEARD_AFTER segundos se apunta (una línea
+-- JSON) en $XDG_RUNTIME_DIR/spiiik/played.log. La ventana lo recoge y lo pasa
+-- al historial de library.json; así cuenta también lo que suena minimizado.
+-- Saltarse una canción a los pocos segundos no la apunta.
+
+local HEARD_AFTER = 10
+local played_log = (os.getenv("XDG_RUNTIME_DIR") or "/tmp") .. "/spiiik/played.log"
+local heard_path = nil
+local heard_timer
+
+heard_timer = mp.add_periodic_timer(1, function()
+    if mp.get_property("path") ~= heard_path then
+        return heard_timer:kill()
+    end
+    if (mp.get_property_number("playback-time") or 0) < HEARD_AFTER then
+        return
+    end
+    heard_timer:kill()
+    local f = io.open(played_log, "a")
+    if f then
+        f:write(utils.format_json({ target = heard_path, at = os.time() }) .. "\n")
+        f:close()
+    end
+end)
+heard_timer:kill()
+
+mp.register_event("file-loaded", function()
+    heard_path = mp.get_property("path")
+    heard_timer:resume()
+end)
+
+mp.register_event("end-file", function()
+    heard_timer:kill()
+end)

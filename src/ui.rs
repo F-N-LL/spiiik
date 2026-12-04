@@ -386,7 +386,19 @@ pub struct RowOut {
 pub const ROW_H: f32 = 48.0;
 
 /// Fila de lista: miniatura, título, subtítulo y (opcional) corazón.
-pub fn row(ui: &mut Ui, id: egui::Id, tex: Option<TextureId>, title: &str, sub: &str, active: bool, heart: Option<bool>) -> RowOut {
+/// `heart`: corazón a la derecha (Some(es favorita)); `remove`: texto del
+/// menú del clic derecho para quitar la fila.
+#[allow(clippy::too_many_arguments)]
+pub fn row(
+    ui: &mut Ui,
+    id: egui::Id,
+    tex: Option<TextureId>,
+    title: &str,
+    sub: &str,
+    active: bool,
+    heart: Option<bool>,
+    remove: Option<&str>,
+) -> RowOut {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
     let hovered = ui.rect_contains_pointer(rect);
     if active {
@@ -409,8 +421,10 @@ pub fn row(ui: &mut Ui, id: egui::Id, tex: Option<TextureId>, title: &str, sub: 
             let hr = Rect::from_center_size(pos2(rect.right() - 22.0, rect.center().y), Vec2::splat(28.0));
             out.heart = icon_at(ui, hr, id.with("heart"), Icon::Heart(fav)).clicked();
         }
+    }
+    if let Some(label) = remove {
         resp.context_menu(|ui| {
-            if ui.button("Quitar del historial").clicked() {
+            if ui.button(label).clicked() {
                 out.remove = true;
                 ui.close_menu();
             }

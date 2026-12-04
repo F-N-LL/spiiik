@@ -6,7 +6,7 @@ mod ui;
 mod waybar;
 
 use eframe::egui::{self, pos2, vec2, Align, Layout, Rect, RichText, Sense, Vec2, ViewportCommand};
-use library::{Entry, Library, Session};
+use library::{Entry, Library, Played, Session};
 use player::{Device, Player, State};
 use serde_json::json;
 use sources::Track;
@@ -115,6 +115,7 @@ fn main() -> eframe::Result<()> {
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
     Recent,
+    History,
     Favs,
     Queue,
 }
@@ -131,6 +132,7 @@ struct App {
     seek: Option<f64>,
     expanded: bool,
     tab: Tab,
+    last_played_check: Instant,
     tx: Sender<Resolved>,
     rx: Receiver<Resolved>,
 }
@@ -153,6 +155,19 @@ fn fmt_time(secs: f64) -> String {
         format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
     } else {
         format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+/// "hace 5 min", "ayer"… para el historial.
+fn ago(at: u64) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let m = now.saturating_sub(at) / 60;
+    match m {
+        0 => "ahora".into(),
+        1..=59 => format!("hace {m} min"),
+        60..=1439 => format!("hace {} h", m / 60),
+        1440..=2879 => "ayer".into(),
+        _ => format!("hace {} días", m / 1440),
     }
 }
 
@@ -201,9 +216,11 @@ impl App {
             seek: None,
             expanded,
             tab: Tab::Recent,
+            last_played_check: Instant::now(),
             tx,
             rx,
         };
+        app.collect_played();
         if !app.url.is_empty() {
             app.open(&cc.egui_ctx, false);
         }
@@ -252,6 +269,45 @@ impl App {
         }
     }
 
+    /// Pasa al historial lo que spiiik.lua ha apuntado como escuchado
+    /// (`played.log`), también lo que sonó con la ventana cerrada.
+    fn collect_played(&mut self) {
+        self.last_played_check = Instant::now();
+        let log = player::runtime_dir().join("played.log");
+        // Se renombra antes de leer: si mpv apunta otra a la vez, va a un
+        // played.log nuevo y no se pierde.
+        let taken = log.with_extension(format!("log.{}", std::process::id()));
+        if std::fs::rename(&log, &taken).is_err() {
+            return;
+        }
+        let text = std::fs::read_to_string(&taken).unwrap_or_default();
+        let _ = std::fs::remove_file(&taken);
+        #[derive(serde::Deserialize)]
+        struct Line {
+            target: String,
+            at: u64,
+        }
+        let played: Vec<Played> = text
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Line>(l).ok())
+            .filter_map(|l| {
+                let track = self.tracks.iter().find(|t| t.target == l.target).or_else(|| self.library.find_track(&l.target))?;
+                Some(Played { track: track.clone(), at: l.at })
+            })
+            .collect();
+        self.library.add_played(played);
+    }
+
+    /// Vuelve a poner una canción del historial (sustituye la cola).
+    fn play_track(&mut self, track: Track) {
+        let Ok(player) = &self.player else { return };
+        load(player, std::slice::from_ref(&track), false);
+        self.tracks = vec![track];
+        self.current_url = None;
+        self.status = None;
+        Session::save(&self.current_url, &self.tracks);
+    }
+
     fn play_entry(&mut self, entry: Entry) {
         let Ok(player) = &self.player else { return };
         load(player, &entry.tracks, false);
@@ -288,10 +344,15 @@ impl eframe::App for App {
         while let Ok((append, url, res)) = self.rx.try_recv() {
             self.on_resolved(ctx, append, url, res);
         }
+        if self.last_played_check.elapsed() > Duration::from_secs(3) {
+            self.collect_played();
+        }
 
         // Acciones que necesitan `&mut self` se aplican tras pintar.
         let mut go: Option<bool> = None;
         let mut play: Option<Entry> = None;
+        let mut replay: Option<Track> = None;
+        let mut forget: Option<String> = None;
         let mut fav: Option<String> = None;
         let mut remove: Option<String> = None;
         let mut jump: Option<usize> = None;
@@ -511,7 +572,7 @@ impl eframe::App for App {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     if !tiled {
                         let chevron = if self.expanded { Icon::ChevronUp } else { Icon::ChevronDown };
-                        let hint = if self.expanded { "Ocultar" } else { "Recientes y favoritos" };
+                        let hint = if self.expanded { "Ocultar" } else { "Recientes, historial y favoritos" };
                         if ui::icon_button(ui, chevron, 26.0).on_hover_text(hint).clicked() {
                             toggle = true;
                         }
@@ -541,9 +602,11 @@ impl eframe::App for App {
             // --- Recientes / Favoritos / Cola ---
             ui.add_space(14.0);
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 18.0;
+                ui.spacing_mut().item_spacing.x = 16.0;
                 ui.add_space(4.0);
-                for (t, name) in [(Tab::Recent, "Recientes"), (Tab::Favs, "Favoritos"), (Tab::Queue, "Cola")] {
+                for (t, name) in
+                    [(Tab::Recent, "Recientes"), (Tab::History, "Historial"), (Tab::Favs, "Favoritos"), (Tab::Queue, "Cola")]
+                {
                     if ui::tab(ui, name, self.tab == t).clicked() {
                         self.tab = t;
                     }
@@ -566,8 +629,29 @@ impl eframe::App for App {
                             let t = &self.tracks[i];
                             let tex = t.thumb.as_deref().and_then(|u| self.thumbs.get(ctx, u));
                             let id = ui.id().with(("q", i));
-                            if ui::row(ui, id, tex, &t.title, &t.artist, i as i64 == st.pos, None).clicked {
+                            if ui::row(ui, id, tex, &t.title, &t.artist, i as i64 == st.pos, None, None).clicked {
                                 jump = Some(i);
+                            }
+                        }
+                    });
+                }
+                Tab::History => {
+                    let history = &self.library.history;
+                    if history.is_empty() {
+                        return empty(ui, "Las canciones que escuches aparecerán aquí");
+                    }
+                    let playing = current.as_ref().map(|t| t.target.as_str());
+                    egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, ui::ROW_H, history.len(), |ui, range| {
+                        for h in &history[range] {
+                            let t = &h.track;
+                            let tex = t.thumb.as_deref().and_then(|u| self.thumbs.get(ctx, u));
+                            let sub = if t.artist.is_empty() { ago(h.at) } else { format!("{} · {}", t.artist, ago(h.at)) };
+                            let id = ui.id().with(("h", &t.target));
+                            let out = ui::row(ui, id, tex, &t.title, &sub, playing == Some(t.target.as_str()), None, Some("Quitar del historial"));
+                            if out.remove {
+                                forget = Some(t.target.clone());
+                            } else if out.clicked {
+                                replay = Some(t.clone());
                             }
                         }
                     });
@@ -588,7 +672,7 @@ impl eframe::App for App {
                             let tex = e.thumb.as_deref().and_then(|u| self.thumbs.get(ctx, u));
                             let active = self.current_url.as_deref() == Some(e.url.as_str());
                             let id = ui.id().with(("e", &e.url));
-                            let out = ui::row(ui, id, tex, &e.title, &e.subtitle, active, Some(e.fav));
+                            let out = ui::row(ui, id, tex, &e.title, &e.subtitle, active, Some(e.fav), Some("Quitar de Recientes"));
                             if out.heart {
                                 fav = Some(e.url.clone());
                             } else if out.remove {
@@ -607,6 +691,12 @@ impl eframe::App for App {
         }
         if let Some(e) = play {
             self.play_entry(e);
+        }
+        if let Some(t) = replay {
+            self.play_track(t);
+        }
+        if let Some(t) = forget {
+            self.library.forget_played(&t);
         }
         if let Some(u) = fav {
             self.library.toggle_fav(&u);
@@ -643,6 +733,7 @@ impl eframe::App for App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        self.collect_played();
         let mine = std::fs::read_to_string(gui_pid_file()).is_ok_and(|s| s.trim() == std::process::id().to_string());
         if mine {
             let _ = std::fs::remove_file(gui_pid_file());
