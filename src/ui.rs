@@ -139,6 +139,8 @@ pub enum Icon {
     Plus,
     Minimize,
     Speaker,
+    /// Aleatorio (true: activado).
+    Shuffle(bool),
 }
 
 pub fn paint_icon(p: &Painter, r: Rect, icon: Icon, c: Color32) {
@@ -224,6 +226,22 @@ pub fn paint_icon(p: &Painter, r: Rect, icon: Icon, c: Color32) {
                 .collect();
             p.add(Shape::line(arc, Stroke::new(1.5_f32, c)));
         }
+        Icon::Shuffle(on) => {
+            // Dos flechas que se cruzan; activado lleva un punto debajo.
+            let (y1, y2) = (t + h * 0.22, b - h * 0.22);
+            let tip = rt;
+            let a = w * 0.2;
+            let st = Stroke::new(1.5_f32, c);
+            p.add(Shape::line(vec![pos2(l, y2), pos2(l + w * 0.25, y2), pos2(tip - w * 0.25, y1), pos2(tip, y1)], st));
+            p.add(Shape::line(vec![pos2(l, y1), pos2(l + w * 0.25, y1), pos2(tip - w * 0.25, y2), pos2(tip, y2)], st));
+            for y in [y1, y2] {
+                p.line_segment([pos2(tip, y), pos2(tip - a, y - a)], st);
+                p.line_segment([pos2(tip, y), pos2(tip - a, y + a)], st);
+            }
+            if on {
+                p.circle_filled(pos2(cx, b + h * 0.42), 1.6, c);
+            }
+        }
     }
 }
 
@@ -233,6 +251,7 @@ fn paint_button(ui: &Ui, rect: Rect, resp: &Response, icon: Icon, hovered: bool)
     }
     let color = match icon {
         Icon::Heart(true) => HEART,
+        Icon::Shuffle(true) => TEXT,
         _ if hovered || resp.is_pointer_button_down_on() => TEXT,
         _ => MUTED,
     };

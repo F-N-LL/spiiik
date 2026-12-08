@@ -49,6 +49,9 @@ impl Entry {
 pub struct Session {
     pub current_url: Option<String>,
     pub tracks: Vec<Track>,
+    /// Posición original de cada pista (para quitar el aleatorio).
+    #[serde(default)]
+    pub order: Vec<usize>,
 }
 
 impl Session {
@@ -63,8 +66,8 @@ impl Session {
             .unwrap_or_default()
     }
 
-    pub fn save(current_url: &Option<String>, tracks: &[Track]) {
-        let s = Session { current_url: current_url.clone(), tracks: tracks.to_vec() };
+    pub fn save(current_url: &Option<String>, tracks: &[Track], order: &[usize]) {
+        let s = Session { current_url: current_url.clone(), tracks: tracks.to_vec(), order: order.to_vec() };
         let Ok(b) = serde_json::to_vec(&s) else { return };
         // Escritura atómica: el módulo de Waybar la lee en cualquier momento.
         let tmp = Self::path().with_extension("json.tmp");

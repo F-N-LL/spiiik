@@ -205,6 +205,13 @@ local function prefetch_later()
     prefetch_timer = mp.add_timeout(PREFETCH_DELAY, prefetch)
 end
 
+-- La ventana ha reordenado la cola (aleatorio): preparar las nuevas siguientes.
+mp.register_script_message("spiiik-prefetch", function()
+    if mp.get_property_number("playlist-pos", -1) >= 0 then
+        prefetch_later()
+    end
+end)
+
 local function use(path, info)
     used = path
     mp.set_property("stream-open-filename", info.url)

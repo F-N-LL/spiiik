@@ -65,6 +65,7 @@ cargo build --release && install -Dm755 target/release/spiiik ~/.local/bin/spiii
 - Pega la URL y pulsa Enter (reproduce ya) o **+** (añade a la cola).
 - **Salida** (abajo a la izquierda): elige el altavoz BT. Se recuerda en `~/.config/spiiik/device`.
 - **♡**: marca como favorita la URL que está sonando.
+- **⤨** (junto al corazón): aleatorio. Baraja la cola sin cortar la canción que suena, que pasa a ser la primera; al quitarlo la cola vuelve a su orden y sigue desde la misma canción. Se queda activado para lo siguiente que pongas y se recuerda.
 - **⌄**: despliega *Recientes* (los enlaces que pegas), *Historial*, *Favoritos* y *Cola*. Clic en una entrada para reproducirla; clic derecho para quitarla de la lista.
 - **Historial**: cada canción que escuchas al menos 10 s (las que saltas antes no cuentan), la última arriba y con cuándo la oíste, también con la ventana minimizada. Clic para volver a escucharla.
 - Pasa el ratón por la barra de progreso para ver a qué minuto (y capítulo) saltarías.

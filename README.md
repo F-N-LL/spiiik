@@ -37,6 +37,7 @@ flowchart TD
 - **History.** Every song you actually listen to (at least 10 s, skips don't count) is listed newest first with when you heard it, also while the window is minimized. Click one to hear it again.
 - **Minimize to the background.** The music keeps playing with the window closed; reopen spiiik (or click the Waybar button) and the queue comes back where it was.
 - **Remembers where you left off.** Pausing or closing saves the song's position; play it again later and it continues from there. Skipping doesn't save anything, and songs that finish start from the beginning next time.
+- **Shuffle.** Shuffles the queue without interrupting the current song, which moves to the top; turning it off puts the queue back in order and carries on from the same song. It stays on for what you play next, and is remembered.
 - **Hover the progress bar** to see the time you'd jump to (and its chapter).
 - **Chapters.** Long videos with chapters (mixes, full albums) show the current chapter under the title and as cuts on the bar; previous/next jump between chapters.
 - **Waybar module.** A play/pause button with the song title as tooltip, hidden when nothing is loaded.
@@ -103,6 +104,7 @@ StartupWMClass=spiiik
 | Add to the queue | **+** inside the URL field |
 | Choose the audio output | Output name, bottom left |
 | Favourite what's playing | **♡** |
+| Shuffle on/off | **⤨**, next to the heart |
 | Recent / History / Favourites / Queue | **⌄**, bottom right. Click an entry to play it, right-click to remove it from the list |
 | Previous / next | **⏮ ⏭**: by chapter if the video has chapters, otherwise by song. ⏮ after 3 s restarts the chapter or song; ⏭ is dimmed when there's nothing after |
 | Jump to a time | Click or drag the progress bar |
@@ -175,6 +177,7 @@ Files:
 |---|---|
 | `~/.config/spiiik/library.json` | Recent links, favourites and the history of songs heard |
 | `~/.config/spiiik/device` | Chosen audio output |
+| `~/.config/spiiik/shuffle` | Present while shuffle is on |
 | `~/.local/state/spiiik/watch_later/` | Saved positions |
 | `$XDG_RUNTIME_DIR/spiiik/` | Current session: mpv socket, queue, window pid, `mpv.log` (useful when reporting a bug) |
 

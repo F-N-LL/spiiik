@@ -132,6 +132,11 @@ struct App {
     seek: Option<f64>,
     expanded: bool,
     tab: Tab,
+    /// Aleatorio activado (se recuerda en `~/.config/spiiik/shuffle`).
+    shuffle: bool,
+    /// Posición original de cada pista de `tracks`: con aleatorio `tracks`
+    /// (y la cola de mpv) va barajada, y esto permite volver al orden normal.
+    order: Vec<usize>,
     last_played_check: Instant,
     tx: Sender<Resolved>,
     rx: Receiver<Resolved>,
@@ -139,6 +144,39 @@ struct App {
 
 fn device_file() -> std::path::PathBuf {
     library::config_dir().join("device")
+}
+
+fn shuffle_file() -> std::path::PathBuf {
+    library::config_dir().join("shuffle")
+}
+
+/// Permutación aleatoria de 0..n (Fisher-Yates con un xorshift sembrado
+/// con el reloj: para barajar canciones basta).
+fn shuffled(n: usize) -> Vec<usize> {
+    let mut v: Vec<usize> = (0..n).collect();
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
+    let mut x = nanos | 1;
+    for i in (1..n).rev() {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        v.swap(i, (x % (i as u64 + 1)) as usize);
+    }
+    v
+}
+
+/// Reordena la cola de mpv sin cortar lo que suena: `perm[i]` es el índice
+/// actual de la pista que debe quedar en la posición i.
+fn reorder_mpv(player: &Player, perm: &[usize]) {
+    let mut sim: Vec<usize> = (0..perm.len()).collect();
+    for (i, want) in perm.iter().enumerate() {
+        let Some(j) = sim.iter().position(|x| x == want) else { continue };
+        if j != i {
+            player.send(json!(["playlist-move", j, i]));
+            let x = sim.remove(j);
+            sim.insert(i, x);
+        }
+    }
 }
 
 fn device_name(d: &Device) -> String {
@@ -209,6 +247,11 @@ impl App {
             thumbs: Thumbs::new(cc.egui_ctx.clone()),
             library: Library::load(),
             url: url.unwrap_or_default(),
+            order: if session.order.len() == session.tracks.len() {
+                session.order
+            } else {
+                (0..session.tracks.len()).collect()
+            },
             tracks: session.tracks,
             current_url: session.current_url,
             loading: false,
@@ -216,6 +259,7 @@ impl App {
             seek: None,
             expanded,
             tab: Tab::Recent,
+            shuffle: shuffle_file().exists(),
             last_played_check: Instant::now(),
             tx,
             rx,
@@ -253,20 +297,59 @@ impl App {
             Ok(sources::Resolved { name, cover, tracks }) => {
                 self.library.touch(Entry::new(&url, &name, cover.as_deref(), &tracks));
                 let append = append && !self.tracks.is_empty();
+                // Con aleatorio, lo nuevo entra ya barajado.
+                let perm = if self.shuffle { shuffled(tracks.len()) } else { (0..tracks.len()).collect() };
+                let tracks: Vec<Track> = perm.iter().map(|&i| tracks[i].clone()).collect();
                 load(player, &tracks, append);
                 if append {
                     let n = tracks.len();
+                    let base = self.order.len();
+                    self.order.extend(perm.iter().map(|i| base + i));
                     self.tracks.extend(tracks);
                     self.set_status(ctx, format!("{n} añadida(s) a la cola"), false);
                 } else {
                     self.tracks = tracks;
+                    self.order = perm;
                     self.current_url = Some(url);
                     self.status = None;
                 }
-                Session::save(&self.current_url, &self.tracks);
+                self.save_session();
                 self.url.clear();
             }
         }
+    }
+
+    fn save_session(&self) {
+        Session::save(&self.current_url, &self.tracks, &self.order);
+    }
+
+    /// Activa o quita el aleatorio sin cortar lo que suena. Al activarlo, la
+    /// canción actual pasa a ser la primera y el resto se baraja detrás; al
+    /// quitarlo, la cola vuelve a su orden y sigue desde la actual.
+    fn set_shuffle(&mut self, on: bool, pos: i64) {
+        self.shuffle = on;
+        let _ = std::fs::create_dir_all(library::config_dir());
+        if on {
+            let _ = std::fs::write(shuffle_file(), "");
+        } else {
+            let _ = std::fs::remove_file(shuffle_file());
+        }
+        let Ok(player) = &self.player else { return };
+        let n = self.tracks.len();
+        let perm: Vec<usize> = if on {
+            let cur = usize::try_from(pos).ok().filter(|&p| p < n);
+            let rest: Vec<usize> = (0..n).filter(|&i| Some(i) != cur).collect();
+            cur.into_iter().chain(shuffled(rest.len()).into_iter().map(|k| rest[k])).collect()
+        } else {
+            let mut p: Vec<usize> = (0..n).collect();
+            p.sort_by_key(|&i| self.order[i]);
+            p
+        };
+        reorder_mpv(player, &perm);
+        player.send(json!(["script-message", "spiiik-prefetch"]));
+        self.tracks = perm.iter().map(|&i| self.tracks[i].clone()).collect();
+        self.order = perm.iter().map(|&i| self.order[i]).collect();
+        self.save_session();
     }
 
     /// Pasa al historial lo que spiiik.lua ha apuntado como escuchado
@@ -303,18 +386,21 @@ impl App {
         let Ok(player) = &self.player else { return };
         load(player, std::slice::from_ref(&track), false);
         self.tracks = vec![track];
+        self.order = vec![0];
         self.current_url = None;
         self.status = None;
-        Session::save(&self.current_url, &self.tracks);
+        self.save_session();
     }
 
     fn play_entry(&mut self, entry: Entry) {
         let Ok(player) = &self.player else { return };
-        load(player, &entry.tracks, false);
-        self.tracks = entry.tracks.clone();
+        let perm = if self.shuffle { shuffled(entry.tracks.len()) } else { (0..entry.tracks.len()).collect() };
+        self.tracks = perm.iter().map(|&i| entry.tracks[i].clone()).collect();
+        self.order = perm;
+        load(player, &self.tracks, false);
         self.current_url = Some(entry.url.clone());
         self.status = None;
-        Session::save(&self.current_url, &self.tracks);
+        self.save_session();
         self.library.touch(entry);
     }
 
@@ -358,6 +444,7 @@ impl eframe::App for App {
         let mut jump: Option<usize> = None;
         let mut device: Option<String> = None;
         let mut toggle = false;
+        let mut shuffle_click = false;
         // Esc minimiza (salvo mientras se escribe en el campo de URL).
         let mut minimize =
             ctx.input(|i| i.key_pressed(egui::Key::Escape)) && ctx.memory(|m| m.focused().is_none());
@@ -530,7 +617,9 @@ impl eframe::App for App {
                     None if st.device.is_empty() || st.device == "auto" => "Predeterminada".into(),
                     None => "Salida de audio".into(),
                 };
-                let (rect, resp) = ui.allocate_exact_size(vec2(180.0, 26.0), Sense::click());
+                // Más estrecho si la ventana lo es, para no pisar los botones.
+                let label_w = (ui.available_width() - 175.0).clamp(110.0, 180.0);
+                let (rect, resp) = ui.allocate_exact_size(vec2(label_w, 26.0), Sense::click());
                 if resp.hovered() {
                     ui.painter().rect_filled(rect, 8.0, ui::SURFACE);
                 }
@@ -585,6 +674,10 @@ impl eframe::App for App {
                         }
                     }
                     ui.add_space(4.0);
+                    let hint = if self.shuffle { "Aleatorio: activado" } else { "Aleatorio" };
+                    if ui::icon_button(ui, Icon::Shuffle(self.shuffle), 26.0).on_hover_text(hint).clicked() {
+                        shuffle_click = true;
+                    }
                     if let Some(u) = &self.current_url {
                         let is_fav = self.library.is_fav(u);
                         let hint = if is_fav { "Quitar de favoritos" } else { "Añadir a favoritos" };
@@ -712,6 +805,13 @@ impl eframe::App for App {
             p.set("audio-device", json!(d));
             let _ = std::fs::create_dir_all(library::config_dir());
             let _ = std::fs::write(device_file(), d);
+        }
+        if shuffle_click {
+            let pos = match &self.player {
+                Ok(p) => p.snapshot().pos,
+                Err(_) => -1,
+            };
+            self.set_shuffle(!self.shuffle, pos);
         }
         if toggle {
             self.expanded = !self.expanded;
